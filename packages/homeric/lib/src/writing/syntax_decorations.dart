@@ -120,6 +120,19 @@ final class HomericSourceMarkSpec {
   static const instance = HomericSourceMarkSpec._();
 }
 
+final RegExp _plusPair = RegExp(r'\+\+');
+
+/// `++` as source mode draws it: a word joiner between its two `+`, so the
+/// line never breaks inside the mark.
+final class _HomericSourceJoin implements ReplacementContent {
+  const _HomericSourceJoin._();
+
+  static const instance = _HomericSourceJoin._();
+
+  @override
+  String get text => '+\u2060+';
+}
+
 /// Which syntax a host reads, and the decorations for a block.
 @immutable
 final class HomericSyntax {
@@ -248,13 +261,25 @@ final class HomericSyntax {
     bool source = false,
   }) {
     if (source) {
-      return asSource(_livePreview(
-        block,
-        noteMarkers: false,
-        hangs: false,
-        indentFilter: indentFilter,
-        indentTypes: indentTypes,
-      ));
+      return [
+        ...asSource(_livePreview(
+          block,
+          noteMarkers: false,
+          hangs: false,
+          indentFilter: indentFilter,
+          indentTypes: indentTypes,
+        )),
+        // `++` may break between its two `+` at a line's end (each may
+        // start a line); joined, an aside's mark stays whole.
+        for (final m in _plusPair.allMatches(block.text))
+          Decoration.replace(
+            block.id,
+            m.start,
+            m.end,
+            replacementLength: _HomericSourceJoin.instance.text.length,
+            spec: _HomericSourceJoin.instance,
+          ),
+      ];
     }
     return _livePreview(
       block,
@@ -276,7 +301,9 @@ final class HomericSyntax {
   /// bold between its marks. For hosts that add decorations of their own.
   static List<Decoration> asSource(Iterable<Decoration> decorations) => [
         for (final d in decorations)
-          if (d.kind == DecorationKind.replace)
+          if (d.spec is _HomericSourceJoin)
+            d
+          else if (d.kind == DecorationKind.replace)
             if (d.end > d.start)
               Decoration.inline(
                 d.blockId,

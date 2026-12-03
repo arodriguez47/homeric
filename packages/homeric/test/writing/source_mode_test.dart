@@ -54,7 +54,9 @@ void main() {
     return tester
         .renderObject<RenderHomericParagraph>(find.byType(HomericParagraph))
         .source
-        .viewText;
+        .viewText
+        // `++` is drawn joined, so a line never breaks inside it.
+        .replaceAll('\u2060', '');
   }
 
   // Every form a note can hold, as typed.
@@ -94,12 +96,22 @@ void main() {
         isNot('**bold** [[x]]'));
   });
 
-  test('no replace or widget survives, only inline runs', () {
+  test('no widget survives, and only `++` is replaced (joined)', () {
     for (final text in every) {
       for (final d in _syntax.decorationsFor(_block(text), source: true)) {
-        expect(d.kind, DecorationKind.inline, reason: text);
+        if (d.kind == DecorationKind.replace) {
+          expect(text.substring(d.start, d.end), '++', reason: text);
+          expect((d.spec! as ReplacementContent).text, '+\u2060+');
+        } else {
+          expect(d.kind, DecorationKind.inline, reason: text);
+        }
       }
     }
+  });
+
+  test('asSource keeps the joined `++` when a host converts again', () {
+    final once = _syntax.decorationsFor(_block('a ++b++ c'), source: true);
+    expect(HomericSyntax.asSource(once), once);
   });
 
   test('what live preview folds is marked as source', () {

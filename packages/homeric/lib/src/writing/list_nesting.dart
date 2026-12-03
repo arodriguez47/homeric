@@ -66,7 +66,7 @@ final class HomericListNesting extends HomericWritingFeature {
           : HomericCommandInterception.ignored;
     });
     if (!hangingLists) return stopIntercepting;
-    final keeper = _CaretKeeper(controller);
+    final keeper = _CaretKeeper(controller, isActive);
     controller.addListener(keeper.onChanged);
     // The caret as it is now, so the first ← from an item's words already
     // knows where it came from.
@@ -312,9 +312,13 @@ final class HomericListNesting extends HomericWritingFeature {
 /// Moves a collapsed caret that lands inside a hung marker to where it can
 /// be seen.
 final class _CaretKeeper {
-  _CaretKeeper(this.controller);
+  _CaretKeeper(this.controller, this.isActive);
 
   final HomericEditorController controller;
+
+  /// The feature's switch: off, the caret goes anywhere, a marker shown
+  /// as typed included.
+  final ValueGetter<bool>? isActive;
 
   /// The caret's last resting place: block id and offset.
   (String, int)? _last;
@@ -332,6 +336,7 @@ final class _CaretKeeper {
     final caret = document.resolve(selection.head);
     if (caret is! InlinePosition) return;
     _last = (caret.block.id, caret.offset);
+    if (isActive?.call() == false) return;
     final kept = HomericListNesting.keptCaret(
       document,
       caret.blockIndex,

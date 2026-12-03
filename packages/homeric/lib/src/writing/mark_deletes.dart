@@ -326,10 +326,19 @@ final HomericPreparedCommand _nothing = HomericPreparedCommand(
 /// by; null uses the selection's.
 final class HomericMarkDeletes extends HomericWritingFeature {
   /// Mark-aware deletes for [syntax].
-  const HomericMarkDeletes({required this.syntax, this.revealCaret});
+  const HomericMarkDeletes({
+    required this.syntax,
+    this.revealCaret,
+    this.isActive,
+  });
 
   /// The host's syntax.
   final HomericSyntax syntax;
+
+  /// Read before each key; `false` lets Backspace and Delete take one
+  /// character as anywhere else, as a host showing every mark as typed
+  /// (source mode) wants. Null is on.
+  final ValueGetter<bool>? isActive;
 
   /// The host's reveal caret in a block, which may differ from the
   /// selection while a mark stays drawn.
@@ -359,6 +368,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   /// when it goes ahead as it would.
   HomericPreparedCommand? prepare(HomericEditorCommand command) {
     if (command.kind != HomericCommandKind.preDelete) return null;
+    if (isActive?.call() == false) return null;
     final controller = command.controller;
     if (controller.composing != null || command.replacementComposing != null) {
       return null;

@@ -100,8 +100,8 @@ void main() {
     for (final text in every) {
       for (final d in _syntax.decorationsFor(_block(text), source: true)) {
         if (d.kind == DecorationKind.replace) {
-          expect(text.substring(d.start, d.end), '++', reason: text);
-          expect((d.spec! as ReplacementContent).text, '+\u2060+');
+          expect(text.substring(d.start, d.end + 1), '++', reason: text);
+          expect((d.spec! as ReplacementContent).text, '+\u2060');
         } else {
           expect(d.kind, DecorationKind.inline, reason: text);
         }
@@ -112,6 +112,31 @@ void main() {
   test('asSource keeps the joined `++` when a host converts again', () {
     final once = _syntax.decorationsFor(_block('a ++b++ c'), source: true);
     expect(HomericSyntax.asSource(once), once);
+  });
+
+  test('the caret still stops between the two `+` of a joined `++`', () {
+    final block = _block('a ++b++ c');
+    final view = deriveViewText(
+      block,
+      _syntax.decorationsFor(block, source: true),
+    );
+    for (final offset in [2, 3, 4, 6, 7]) {
+      expect(view.viewMap.isInsideReplacedSpan(offset), isFalse,
+          reason: '$offset');
+    }
+    expect(view.viewMap.docToView(3), 4);
+    expect(view.viewMap.viewToDoc(4), 3);
+  });
+
+  test('marks inside a fold keep their styles', () {
+    final kinds = [
+      for (final d in _syntax.decorationsFor(
+        _block('see^[**bold** note] and {{a *b*|note}}'),
+        source: true,
+      ))
+        if (d.spec case HomericMarkSpec(:final kind)) kind,
+    ];
+    expect(kinds, containsAll([HomericMarkKind.bold, HomericMarkKind.italic]));
   });
 
   test('what live preview folds is marked as source', () {

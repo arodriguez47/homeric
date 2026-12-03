@@ -130,7 +130,7 @@ final class _HomericSourceJoin implements ReplacementContent {
   static const instance = _HomericSourceJoin._();
 
   @override
-  String get text => '+\u2060+';
+  String get text => '+\u2060';
 }
 
 /// Which syntax a host reads, and the decorations for a block.
@@ -266,16 +266,19 @@ final class HomericSyntax {
           block,
           noteMarkers: false,
           hangs: false,
+          masksFolds: false,
           indentFilter: indentFilter,
           indentTypes: indentTypes,
         )),
         // `++` may break between its two `+` at a line's end (each may
-        // start a line); joined, an aside's mark stays whole.
+        // start a line); joined, an aside's mark stays whole. Only the
+        // first `+` is replaced (by `+` and a word joiner), so the caret
+        // still stops between the two.
         for (final m in _plusPair.allMatches(block.text))
           Decoration.replace(
             block.id,
             m.start,
-            m.end,
+            m.start + 1,
             replacementLength: _HomericSourceJoin.instance.text.length,
             spec: _HomericSourceJoin.instance,
           ),
@@ -325,6 +328,7 @@ final class HomericSyntax {
     required bool noteMarkers,
     HomericDropCapLayout? dropCap,
     required bool hangs,
+    bool masksFolds = true,
     HomericIndentFilter? indentFilter,
     required Set<String> indentTypes,
   }) {
@@ -378,13 +382,14 @@ final class HomericSyntax {
           hung: hang?.checklist != null,
         ),
     ];
+    // In source mode nothing folds: marks inside a note keep their style.
     final folded = [
-      if (annotations || footnotes) ...scan.foldedSpans,
+      if (masksFolds && (annotations || footnotes)) ...scan.foldedSpans,
       // An image's source is folded into its picture.
-      if (images)
+      if (masksFolds && images)
         for (final m in scan.images) (m.start, m.end),
     ];
-    return _withoutOverlappingHides([
+    final all = [
       ...layer,
       // A footnote's or annotation's note is folded out of the line; marks
       // written inside it must not paint or open slots there.
@@ -392,7 +397,19 @@ final class HomericSyntax {
         ...rest
       else
         for (final d in rest) ..._outsideFolded(d, folded),
+    ];
+    if (masksFolds) return _withoutOverlappingHides(all);
+    // Source mode: nothing is hidden, so styles inside a fold stay; only
+    // the hides themselves are pruned, to one source run per span.
+    final hides = _withoutOverlappingHides([
+      for (final d in all)
+        if (d.kind == DecorationKind.replace) d,
     ]);
+    return [
+      ...hides,
+      for (final d in all)
+        if (d.kind != DecorationKind.replace) d,
+    ];
   }
 
   /// The hanging-indent layout for [block] when [hangingLists] is on and

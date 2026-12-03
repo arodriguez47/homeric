@@ -350,6 +350,8 @@ final class _CaretKeeper {
           controller.selection != selection) {
         return;
       }
+      // Turned off (source mode) while it waited: leave the caret be.
+      if (isActive?.call() == false) return;
       controller.setSelection(HomericSelection.collapsed(kept));
     });
   }

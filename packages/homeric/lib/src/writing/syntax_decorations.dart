@@ -106,6 +106,33 @@ class HomericMarkSpec {
   int get hashCode => Object.hash(kind, href, headingLevel);
 }
 
+/// The spec of a run of source that live preview folds away or draws as
+/// something else (`**`, `## `, `[[link]]`, `^[note]`, a `- ` drawn as a
+/// bullet), shown as typed in source mode
+/// ([HomericSyntax.decorationsFor] with `source`). The host sets it apart
+/// in its run style resolver, so every mark in a block can be read at
+/// once.
+@immutable
+final class HomericSourceMarkSpec {
+  const HomericSourceMarkSpec._();
+
+  /// The one spec every source run carries.
+  static const instance = HomericSourceMarkSpec._();
+}
+
+final RegExp _plusPair = RegExp(r'\+\+');
+
+/// `++` as source mode draws it: a word joiner between its two `+`, so the
+/// line never breaks inside the mark.
+final class _HomericSourceJoin implements ReplacementContent {
+  const _HomericSourceJoin._();
+
+  static const instance = _HomericSourceJoin._();
+
+  @override
+  String get text => '+\u2060';
+}
+
 /// Which syntax a host reads, and the decorations for a block.
 @immutable
 final class HomericSyntax {
@@ -220,6 +247,10 @@ final class HomericSyntax {
   /// With [dropCap], a `^^` initial is sunk into the first two lines
   /// instead of raised above the first. [indentFilter] and [indentTypes]
   /// as for [listHangFor].
+  ///
+  /// With [source], nothing is folded: every mark shows as typed at once,
+  /// whatever the caret, and what live preview would fold carries a
+  /// [HomericSourceMarkSpec] for the host to set apart ([asSource]).
   Iterable<Decoration> decorationsFor(
     Block block, {
     int? caret,
@@ -227,6 +258,79 @@ final class HomericSyntax {
     HomericDropCapLayout? dropCap,
     HomericIndentFilter? indentFilter,
     Set<String> indentTypes = HomericBlockIndent.defaultTypes,
+    bool source = false,
+  }) {
+    if (source) {
+      return [
+        ...asSource(_livePreview(
+          block,
+          noteMarkers: false,
+          hangs: false,
+          masksFolds: false,
+          indentFilter: indentFilter,
+          indentTypes: indentTypes,
+        )),
+        // `++` may break between its two `+` at a line's end (each may
+        // start a line); joined, an aside's mark stays whole. Only the
+        // first `+` is replaced (by `+` and a word joiner), so the caret
+        // still stops between the two.
+        for (final m in _plusPair.allMatches(block.text))
+          Decoration.replace(
+            block.id,
+            m.start,
+            m.start + 1,
+            replacementLength: _HomericSourceJoin.instance.text.length,
+            spec: _HomericSourceJoin.instance,
+          ),
+      ];
+    }
+    return _livePreview(
+      block,
+      caret: caret,
+      noteMarkers: noteMarkers,
+      dropCap: dropCap,
+      hangs: true,
+      indentFilter: indentFilter,
+      indentTypes: indentTypes,
+    );
+  }
+
+  /// [decorations] as source mode shows them: nothing folded, nothing put
+  /// in a slot. A `replace` becomes an inline [HomericSourceMarkSpec] run
+  /// over the source it would have folded (a `**`, a `[[link]]`, a `- `
+  /// drawn as a bullet), a widget slot (a footnote number, a picture, a
+  /// drop cap's letter) goes, and a drop cap's raised initial is set as
+  /// the rest of its line. Every other style stays, so bold still reads
+  /// bold between its marks. For hosts that add decorations of their own.
+  static List<Decoration> asSource(Iterable<Decoration> decorations) => [
+        for (final d in decorations)
+          if (d.spec is _HomericSourceJoin)
+            d
+          else if (d.kind == DecorationKind.replace)
+            if (d.end > d.start)
+              Decoration.inline(
+                d.blockId,
+                d.start,
+                d.end,
+                spec: HomericSourceMarkSpec.instance,
+              )
+            else
+              ...const <Decoration>[]
+          else if (d.kind == DecorationKind.inline &&
+              !(d.spec is HomericMarkSpec &&
+                  (d.spec as HomericMarkSpec).kind == HomericMarkKind.dropCap))
+            d,
+      ];
+
+  Iterable<Decoration> _livePreview(
+    Block block, {
+    int? caret,
+    required bool noteMarkers,
+    HomericDropCapLayout? dropCap,
+    required bool hangs,
+    bool masksFolds = true,
+    HomericIndentFilter? indentFilter,
+    required Set<String> indentTypes,
   }) {
     // `---` alone: a divider in place of its source, which shows with the
     // caret on the line.
@@ -240,7 +344,7 @@ final class HomericSyntax {
       ];
     }
     final scan = HomericMarkScan(block.text);
-    final hang = hangingLists || hangingIndents
+    final hang = hangs && (hangingLists || hangingIndents)
         ? listHangFor(
             block,
             caret: caret,
@@ -278,13 +382,14 @@ final class HomericSyntax {
           hung: hang?.checklist != null,
         ),
     ];
+    // In source mode nothing folds: marks inside a note keep their style.
     final folded = [
-      if (annotations || footnotes) ...scan.foldedSpans,
+      if (masksFolds && (annotations || footnotes)) ...scan.foldedSpans,
       // An image's source is folded into its picture.
-      if (images)
+      if (masksFolds && images)
         for (final m in scan.images) (m.start, m.end),
     ];
-    return _withoutOverlappingHides([
+    final all = [
       ...layer,
       // A footnote's or annotation's note is folded out of the line; marks
       // written inside it must not paint or open slots there.
@@ -292,7 +397,19 @@ final class HomericSyntax {
         ...rest
       else
         for (final d in rest) ..._outsideFolded(d, folded),
+    ];
+    if (masksFolds) return _withoutOverlappingHides(all);
+    // Source mode: nothing is hidden, so styles inside a fold stay; only
+    // the hides themselves are pruned, to one source run per span.
+    final hides = _withoutOverlappingHides([
+      for (final d in all)
+        if (d.kind == DecorationKind.replace) d,
     ]);
+    return [
+      ...hides,
+      for (final d in all)
+        if (d.kind != DecorationKind.replace) d,
+    ];
   }
 
   /// The hanging-indent layout for [block] when [hangingLists] is on and
@@ -303,13 +420,16 @@ final class HomericSyntax {
   /// [indentFilter] leaves out paragraphs the host doesn't indent (code in
   /// a fence), as [HomericBlockIndent.accepts] does; [indentTypes] are the
   /// block types indented as paragraphs, as [HomericBlockIndent.types].
+  ///
+  /// In [source] mode nothing hangs: markers show as typed, in the line.
   HomericListHang? listHangFor(
     Block block, {
     int? caret,
     HomericIndentFilter? indentFilter,
     Set<String> indentTypes = HomericBlockIndent.defaultTypes,
+    bool source = false,
   }) {
-    if (!markdown || !(hangingLists || hangingIndents)) return null;
+    if (source || !markdown || !(hangingLists || hangingIndents)) return null;
     final hang = HomericListHang.of(
       block,
       caret: caret,

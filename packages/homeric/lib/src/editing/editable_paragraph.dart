@@ -1652,7 +1652,8 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
         // Match Enter: after a split the active block can advance before the
         // trailing row mounts, so the still-focused leading row must keep
         // boundary Backspace/Delete live through pending-row settlement.
-        enabled: (_) =>
+        enabled: (intent) =>
+            !_nativeInputTakesDelete(forward: intent.forward) &&
             (_documentHost?.acceptsPendingRowStructuralKey ?? true) &&
             (_canMutateActions ||
                 (_ownsEditingFocus &&
@@ -1882,6 +1883,37 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
 
   bool get _canMutateActions =>
       _canUseSelectionActions && !_controller.isReadOnly;
+
+  /// Whether UIKit's text input, not the framework, should take a Backspace
+  /// or forward Delete.
+  ///
+  /// An iPad with a hardware keyboard sends one key event per press; iOS
+  /// repeats a held key only inside its own text input, as `deleteBackward`
+  /// calls. A Backspace the framework handles therefore deletes one letter
+  /// however long it is held. Flutter's text fields hand the key back to
+  /// UIKit for the same reason, so this does too wherever UIKit can make the
+  /// delete: a caret or selection inside this block's words, with the block
+  /// attached to the platform's input. The deletes it cannot make, at a
+  /// block's edge or across blocks, stay with the document.
+  bool _nativeInputTakesDelete({required bool forward}) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return false;
+    if (_documentHost == null || !_ownsInput) return false;
+    if (widget.inputSession.activeBlockId != widget.blockId) return false;
+    final block = _block;
+    final selection = _controller.selection;
+    if (block == null || selection == null) return false;
+    final document = _controller.document;
+    final index = document.indexOfBlockId(widget.blockId);
+    if (index == null) return false;
+    final contentStart = document.positionAt(index, 0);
+    final contentEnd = document.positionAt(index, block.contentLength);
+    if (selection.start < contentStart || selection.end > contentEnd) {
+      return false;
+    }
+    if (!selection.isCollapsed) return true;
+    final offset = selection.head - contentStart;
+    return forward ? offset < block.contentLength : offset > 0;
+  }
 
   bool get _canCopy {
     final selection = _controller.selection;

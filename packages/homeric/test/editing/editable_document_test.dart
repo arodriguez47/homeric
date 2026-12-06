@@ -237,6 +237,60 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  for (final forward in [false, true]) {
+    testWidgets(
+        'iOS hardware delete inside a block goes to the platform input '
+        'forward=$forward', (tester) async {
+      // iOS repeats a held key only inside its own text input, so a
+      // Backspace the framework handled deleted one letter on an iPad with
+      // a hardware keyboard. Inside the words the key passes through; at a
+      // block edge, which the platform cannot delete, the document takes it.
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final document = _document(['left', 'right']);
+      final controller = HomericEditorController(document: document);
+      final session = HomericTextInputSession(controller: controller);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_editableDocument(controller, session));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('homeric-editable-block-1')));
+      await tester.pump();
+      expect(session.isAttached, isTrue);
+      final key =
+          forward ? LogicalKeyboardKey.delete : LogicalKeyboardKey.backspace;
+
+      controller.setSelection(
+        HomericSelection.collapsed(controller.document.positionAt(1, 2)),
+      );
+      await tester.pump();
+      expect(await tester.sendKeyEvent(key), isFalse,
+          reason: 'inside the words the platform input deletes, and repeats');
+      expect(controller.document.blocks.map((b) => b.text), ['left', 'right']);
+
+      controller.setSelection(HomericSelection(
+        anchor: controller.document.positionAt(1, 1),
+        head: controller.document.positionAt(1, 3),
+      ));
+      await tester.pump();
+      expect(await tester.sendKeyEvent(key), isFalse,
+          reason: 'a selection inside the block is the platform input\'s too');
+      expect(controller.document.blocks.map((b) => b.text), ['left', 'right']);
+
+      controller.setSelection(HomericSelection.collapsed(
+        controller.document.positionAt(1, forward ? 5 : 0),
+      ));
+      await tester.pump();
+      expect(await tester.sendKeyEvent(key), isTrue,
+          reason: 'at the block edge only the document can delete');
+      await tester.pump();
+      expect(
+        controller.document.blocks.map((b) => b.text),
+        forward ? ['left', 'right'] : ['leftright'],
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
   for (final empty in [true, false]) {
     testWidgets('iOS soft Backspace crosses the block start empty=$empty',
         (tester) async {

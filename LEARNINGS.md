@@ -1662,10 +1662,12 @@ page up by about the keyboard's height in one frame. Separately, the
 phone shell took its tab bar away on the keyboard's first frame, the
 page grew, its scroll offset clamped, and the words dropped 23pt.
 
-**Cause:** `HomericEditableDocument` reveals the caret only after an
-edit or a selection change while editing (`_scheduleTypewriterFocus`);
-a viewport that shrinks under a still caret is a forced layout, which
-deliberately never pulls the caret back.
+**Cause:** outside typewriter mode, `HomericEditableDocument` reveals
+the caret only after an edit or a selection change while editing
+(`_scheduleTypewriterFocus`); a viewport that shrinks under a still
+caret is a forced layout, which deliberately never pulls the caret
+back. (With `typewriterFocus` on, forced layouts do re-anchor the
+caret line, so this only bites non-typewriter hosts.)
 
 **Fix (host side, for now):** Histos's Journal session watches its
 viewport height and, when it shrinks while editing with a collapsed

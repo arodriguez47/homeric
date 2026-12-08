@@ -1653,3 +1653,31 @@ were dropped in the engine, with nothing logged. `EditableText` sets
 from `View.maybeOf(context)` beside the keyboard's brightness, and sent on
 attach and through `updateConfig` when it changes. Any host that opens a
 session without a paragraph has to set it too.
+
+## engineer — 2026-12-07 — A shrinking viewport does not reveal the caret
+
+**Symptom (Histos Journal, iPhone):** tapping low on a long entry, the
+rising keyboard covered the caret; the first keystroke then snapped the
+page up by about the keyboard's height in one frame. Separately, the
+phone shell took its tab bar away on the keyboard's first frame, the
+page grew, its scroll offset clamped, and the words dropped 23pt.
+
+**Cause:** outside typewriter mode, `HomericEditableDocument` reveals
+the caret only after an edit or a selection change while editing
+(`_scheduleTypewriterFocus`); a viewport that shrinks under a still
+caret is a forced layout, which deliberately never pulls the caret
+back. (With `typewriterFocus` on, forced layouts do re-anchor the
+caret line, so this only bites non-typewriter hosts.)
+
+**Fix (host side, for now):** Histos's Journal session watches its
+viewport height and, when it shrinks while editing with a collapsed
+caret that was in view, scrolls by just enough to keep the caret one
+line above the new bottom edge (post-frame, so it follows the keyboard
+frame by frame). Bottom chrome is covered by the keyboard
+(`KeyboardCoveredChrome`) instead of removed, so the page height holds
+until the keyboard passes it. Probe: Histos
+`test/views/journal_keyboard_steady_test.dart`.
+
+**Rule going forward:** a caret that was visible stays visible when the
+viewport shrinks; a caret the writer scrolled away from stays where it
+is. If a second host needs this, move it into Homeric.

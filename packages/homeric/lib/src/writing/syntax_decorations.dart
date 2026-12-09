@@ -1155,7 +1155,7 @@ Iterable<Decoration> _markdownBlockDecorations(
     }
   }
 
-  for (final m in RegExp(r'==(.+?)==').allMatches(text)) {
+  for (final m in HomericNoteMarks.highlight.allMatches(text)) {
     if (!_showsPair(caret, m.start, m.end)) {
       yield markdownMarkHideReplacement(block.id, m.start, m.start + 2);
       yield markdownMarkHideReplacement(block.id, m.end - 2, m.end);
@@ -1233,7 +1233,7 @@ Iterable<Decoration> _attributeMarkDecorations(Block block) sync* {
 Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
   final text = block.text;
   // Bold **...**
-  for (final m in RegExp(r'\*\*(.+?)\*\*').allMatches(text)) {
+  for (final m in HomericNoteMarks.bold.allMatches(text)) {
     if (!_showsPair(caret, m.start, m.end)) {
       yield markdownMarkHideReplacement(block.id, m.start, m.start + 2);
       yield markdownMarkHideReplacement(block.id, m.end - 2, m.end);
@@ -1246,9 +1246,7 @@ Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
     );
   }
   // Italic *...* (not part of **)
-  for (final m in RegExp(
-    r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)',
-  ).allMatches(text)) {
+  for (final m in HomericNoteMarks.italic.allMatches(text)) {
     if (!_showsPair(caret, m.start, m.end)) {
       yield markdownMarkHideReplacement(block.id, m.start, m.start + 1);
       yield markdownMarkHideReplacement(block.id, m.end - 1, m.end);
@@ -1272,6 +1270,11 @@ Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
       m.end - 1,
       spec: const HomericMarkSpec(HomericMarkKind.code),
     );
+  }
+  // `\*` reads as a plain star: the backslash folds away like a mark.
+  for (final m in HomericNoteMarks.markEscape.allMatches(text)) {
+    if (_showsPair(caret, m.start, m.start + 2)) continue;
+    yield markdownMarkHideReplacement(block.id, m.start, m.start + 1);
   }
 }
 

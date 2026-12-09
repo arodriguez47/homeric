@@ -542,6 +542,32 @@ void main() {
       expect(HomericSyntax.isCommentLines('%% a\n> b'), isFalse);
     });
 
+    test('a backslash keeps a mark character plain and folds away', () {
+      Set<HomericMarkKind> kinds(String text) => derive(text, HomericSyntax.all)
+          .map((d) => d.spec)
+          .whereType<HomericMarkSpec>()
+          .map((s) => s.kind)
+          .toSet();
+      expect(kinds(r'\*plain\*'), isNot(contains(HomericMarkKind.italic)));
+      expect(kinds(r'\*\*plain\*\*'), isNot(contains(HomericMarkKind.bold)));
+      expect(kinds(r'\==plain\=='), isNot(contains(HomericMarkKind.highlight)));
+      expect(kinds(r'\~~plain\~~'), isNot(contains(HomericMarkKind.strike)));
+      expect(kinds('*still*'), contains(HomericMarkKind.italic));
+      // The italic ends at the unescaped star, past the escaped one.
+      final ds = derive(r'*a\* b*', HomericSyntax.all);
+      expect(
+          ds
+              .where((d) =>
+                  d.spec is HomericMarkSpec &&
+                  (d.spec as HomericMarkSpec).kind == HomericMarkKind.italic)
+              .map((d) => (d.start, d.end)),
+          [(1, 6)]);
+      final hides = derive(r'\*plain\*', HomericSyntax.all)
+          .where(isMarkdownMarkHideDecoration)
+          .map((d) => (d.start, d.end));
+      expect(hides, containsAll([(0, 1), (7, 8)]));
+    });
+
     test('a comment line is its own kind, apart from asides and quotes', () {
       Set<HomericMarkKind> kinds(String text) => derive(text, HomericSyntax.all)
           .map((d) => d.spec)

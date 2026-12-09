@@ -107,10 +107,10 @@ List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
   }
 
   if (syntax.markdown) {
-    delimited(RegExp(r'==(.+?)=='), 2);
-    delimited(RegExp(r'\*\*(.+?)\*\*'), 2);
-    delimited(RegExp(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)'), 1);
-    delimited(RegExp(r'`([^`]+)`'), 1);
+    delimited(HomericNoteMarks.highlight, 2);
+    delimited(HomericNoteMarks.bold, 2);
+    delimited(HomericNoteMarks.italic, 1);
+    delimited(HomericNoteMarks.code, 1);
   }
   final scan = HomericMarkScan(text);
   if (syntax.comments) {

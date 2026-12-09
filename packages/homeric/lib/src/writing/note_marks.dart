@@ -60,8 +60,29 @@ abstract final class HomericNoteMarks {
     unicode: true,
   );
 
-  /// `~~struck~~`.
-  static final RegExp strike = RegExp(r'~~(?=\S)(.+?)(?<=\S)~~');
+  /// `~~struck~~`. A backslash before a delimiter (`\~~`) keeps it a
+  /// plain character, as in Markdown.
+  static final RegExp strike = RegExp(
+    r'(?<!\\)~~(?=\S)(.+?)(?<=\S)(?<!\\)~~',
+  );
+
+  /// `**bold**`; `\**` is two plain stars.
+  static final RegExp bold = RegExp(r'(?<!\\)\*\*(.+?)(?<!\\)\*\*');
+
+  /// `*italic*` (not part of `**`); `\*` is a plain star.
+  static final RegExp italic = RegExp(
+    r'(?<![*\\])\*(?!\*)(.+?)(?<![*\\])\*(?!\*)',
+  );
+
+  /// `` `code` ``; a backslash before the opening tick keeps it plain.
+  static final RegExp code = RegExp(r'(?<!\\)`([^`]+)`');
+
+  /// `==highlight==`; `\==` is plain.
+  static final RegExp highlight = RegExp(r'(?<!\\)==(.+?)(?<!\\)==');
+
+  /// A backslash that escapes a mark's character: hidden like the marks
+  /// it stops, shown while the caret is beside it.
+  static final RegExp markEscape = RegExp(r'\\(?=[*=~`+])');
 
   /// `(img src)` or `(img src|caption)`. The source is a file name in the
   /// host's image store or an http(s) URL, so it holds no spaces or

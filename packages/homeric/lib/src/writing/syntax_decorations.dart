@@ -373,6 +373,13 @@ final class HomericSyntax {
         ),
         ..._linkMarkDecorations(block),
       ],
+      if (markdown || strike)
+        ..._markEscapeDecorations(
+          block,
+          caret: caret,
+          markdown: markdown,
+          strike: strike,
+        ),
       if (wikiLinks) ..._wikiLinkMarkDecorations(block, caret: caret),
       if (tags) ..._tagMarkDecorations(block),
       if (checklists)
@@ -1271,15 +1278,24 @@ Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
       spec: const HomericMarkSpec(HomericMarkKind.code),
     );
   }
-  // `\*` reads as a plain star: the backslash folds away like a mark.
-  // Inside code a backslash is the code's own, and stays.
-  final code = [
-    for (final m in HomericNoteMarks.code.allMatches(text)) (m.start, m.end),
-  ];
-  for (final m in HomericNoteMarks.markEscape.allMatches(text)) {
-    if (code.any((c) => m.start >= c.$1 && m.start < c.$2)) continue;
-    if (_showsPair(caret, m.start, m.start + 2)) continue;
-    yield markdownMarkHideReplacement(block.id, m.start, m.start + 1);
+}
+
+/// `\*` reads as a plain star: the backslash folds away like a mark,
+/// and shows while the caret is beside it. Strike alone folds `\~`.
+Iterable<Decoration> _markEscapeDecorations(
+  Block block, {
+  int? caret,
+  required bool markdown,
+  required bool strike,
+}) sync* {
+  final escapes = homericMarkEscapes(
+    block.text,
+    markdown: markdown,
+    strike: strike,
+  );
+  for (final at in escapes) {
+    if (_showsPair(caret, at, at + 2)) continue;
+    yield markdownMarkHideReplacement(block.id, at, at + 1);
   }
 }
 

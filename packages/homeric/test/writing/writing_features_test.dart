@@ -542,6 +542,111 @@ void main() {
       expect(HomericSyntax.isCommentLines('%% a\n> b'), isFalse);
     });
 
+    test('a backslash keeps a mark character plain and folds away', () {
+      Set<HomericMarkKind> kinds(String text) => derive(text, HomericSyntax.all)
+          .map((d) => d.spec)
+          .whereType<HomericMarkSpec>()
+          .map((s) => s.kind)
+          .toSet();
+      expect(kinds(r'\*plain\*'), isNot(contains(HomericMarkKind.italic)));
+      expect(kinds(r'\*\*plain\*\*'), isNot(contains(HomericMarkKind.bold)));
+      expect(kinds(r'\==plain\=='), isNot(contains(HomericMarkKind.highlight)));
+      expect(kinds(r'\~~plain\~~'), isNot(contains(HomericMarkKind.strike)));
+      expect(kinds('*still*'), contains(HomericMarkKind.italic));
+      // The italic ends at the unescaped star, past the escaped one.
+      final ds = derive(r'*a\* b*', HomericSyntax.all);
+      expect(
+          ds
+              .where((d) =>
+                  d.spec is HomericMarkSpec &&
+                  (d.spec as HomericMarkSpec).kind == HomericMarkKind.italic)
+              .map((d) => (d.start, d.end)),
+          [(1, 6)]);
+      final hides = derive(r'\*plain\*', HomericSyntax.all)
+          .where(isMarkdownMarkHideDecoration)
+          .map((d) => (d.start, d.end));
+      expect(hides, containsAll([(0, 1), (7, 8)]));
+      // An escaped tick opens no code span.
+      expect(kinds(r'\`plain`'), isNot(contains(HomericMarkKind.code)));
+      // Inside code a backslash is the code's own: nothing folds it.
+      final inCode = derive(r'`C:\*`', HomericSyntax.all)
+          .where(isMarkdownMarkHideDecoration)
+          .map((d) => (d.start, d.end));
+      expect(inCode, isNot(contains((3, 4))));
+    });
+
+    test('an even run of backslashes escapes itself, not the mark', () {
+      List<(int, int)> spans(String text, HomericMarkKind kind) =>
+          derive(text, HomericSyntax.all)
+              .where((d) =>
+                  d.spec is HomericMarkSpec &&
+                  (d.spec as HomericMarkSpec).kind == kind)
+              .map((d) => (d.start, d.end))
+              .toList();
+      List<(int, int)> hides(String text) => derive(text, HomericSyntax.all)
+          .where(isMarkdownMarkHideDecoration)
+          .map((d) => (d.start, d.end))
+          .toList();
+      // The first backslash escapes the second: `bold` is bold.
+      expect(spans(r'\\**bold**', HomericMarkKind.bold), [(4, 8)]);
+      // Neither backslash folds: no mark character follows an odd one.
+      expect(hides(r'\\**bold**'), isNot(contains((0, 1))));
+      expect(hides(r'\\**bold**'), isNot(contains((1, 2))));
+      // Three backslashes: the third escapes the star again.
+      expect(spans(r'\\\**plain**', HomericMarkKind.bold), isEmpty);
+      expect(hides(r'\\\**plain**'), contains((2, 3)));
+      expect(spans(r'\\==lit==', HomericMarkKind.highlight), [(4, 7)]);
+      expect(spans(r'\\~~gone~~', HomericMarkKind.strike), [(4, 8)]);
+      expect(spans(r'\\`code`', HomericMarkKind.code), [(3, 7)]);
+      expect(spans(r'*a\\*', HomericMarkKind.italic), [(1, 4)]);
+    });
+
+    test('an italic may end with an escaped star', () {
+      final ds = derive(r'*word\**', HomericSyntax.all);
+      expect(
+          ds
+              .where((d) =>
+                  d.spec is HomericMarkSpec &&
+                  (d.spec as HomericMarkSpec).kind == HomericMarkKind.italic)
+              .map((d) => (d.start, d.end)),
+          [(1, 7)]);
+      expect(
+        homericMarkPairs(HomericSyntax.all, _block(r'*word\**')),
+        contains(HomericMarkPair(0, 1, 7, 8)),
+      );
+      // An escaped star before an opener leaves the opener whole.
+      expect(
+        homericMarkPairs(HomericSyntax.all, _block(r'\**word*')),
+        contains(HomericMarkPair(2, 3, 7, 8)),
+      );
+    });
+
+    test('strike alone still folds its escapes', () {
+      const strikeOnly = HomericSyntax(markdown: false, strike: true);
+      final ds = derive(r'\~~word\~~', strikeOnly);
+      expect(
+          ds
+              .map((d) => d.spec)
+              .whereType<HomericMarkSpec>()
+              .map((s) => s.kind),
+          isNot(contains(HomericMarkKind.strike)));
+      expect(
+          ds.where(isMarkdownMarkHideDecoration).map((d) => (d.start, d.end)),
+          containsAll([(0, 1), (7, 8)]));
+      // Without Markdown a star is just a star: its backslash stays.
+      expect(
+          derive(r'\*star', strikeOnly).where(isMarkdownMarkHideDecoration),
+          isEmpty);
+    });
+
+    test('plain text drops escapes as the editor does, but not in code', () {
+      expect(homericStripMarks(r'\~~word\~~'), '~~word~~');
+      expect(homericStripMarks(r'a \*star\* b'), 'a *star* b');
+      expect(homericStripMarks(r'\\**bold**'), r'\\**bold**');
+      expect(homericStripMarks(r'`C:\*` and \*'), r'`C:\*` and *');
+      expect(homericStripMarks(r'~~a \~ b~~'), 'a ~ b');
+    });
+
     test('a comment line is its own kind, apart from asides and quotes', () {
       Set<HomericMarkKind> kinds(String text) => derive(text, HomericSyntax.all)
           .map((d) => d.spec)

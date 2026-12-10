@@ -60,8 +60,33 @@ abstract final class HomericNoteMarks {
     unicode: true,
   );
 
-  /// `~~struck~~`.
-  static final RegExp strike = RegExp(r'~~(?=\S)(.+?)(?<=\S)~~');
+  /// `~~struck~~`. A backslash before a delimiter (`\~~`) keeps it a
+  /// plain character, as in Markdown; two backslashes (`\\~~`) are an
+  /// escaped backslash, and the delimiter counts.
+  static final RegExp strike = RegExp(
+    '$_unescaped~~(?=\\S)(.+?)(?<=\\S)$_unescaped~~',
+  );
+
+  /// `**bold**`; `\**` is two plain stars.
+  static final RegExp bold = RegExp('$_unescaped\\*\\*(.+?)$_unescaped\\*\\*');
+
+  /// `*italic*` (not part of `**`); `\*` is a plain star, and may sit
+  /// right before the closing star (`*word\**`).
+  static final RegExp italic = RegExp(
+    '$_lone\\*(?!\\*)(.+?)$_lone\\*(?!\\*)',
+  );
+
+  /// `` `code` ``; a backslash before the opening tick keeps it plain.
+  /// Inside the span a backslash is literal, as in CommonMark.
+  static final RegExp code = RegExp('$_unescaped`([^`]+)`');
+
+  /// `==highlight==`; `\==` is plain.
+  static final RegExp highlight = RegExp('$_unescaped==(.+?)$_unescaped==');
+
+  /// A backslash that escapes a mark's character: hidden like the marks
+  /// it stops, shown while the caret is beside it. Only an odd backslash
+  /// escapes: in `\\**` the first backslash escapes the second.
+  static final RegExp markEscape = RegExp('$_unescaped\\\\(?=[*=~`])');
 
   /// `(img src)` or `(img src|caption)`. The source is a file name in the
   /// host's image store or an http(s) URL, so it holds no spaces or
@@ -73,6 +98,14 @@ abstract final class HomericNoteMarks {
   /// A bare `(img)`, the cue to pick an image.
   static const imageCue = '(img)';
 }
+
+/// A lookbehind: the position follows an even run of backslashes (none
+/// included), so the character there is not escaped.
+const _unescaped = r'(?<=(?:^|[^\\])(?:\\\\)*)';
+
+/// An unescaped star that does not follow another unescaped star: one
+/// side of an italic pair rather than part of `**`.
+const _lone = r'(?<=(?:^|[^\\])(?:\\\\)*)(?<!(?:^|[^\\])(?:\\\\)*\*)';
 
 const _openingQuotes = '["\'“‘«„‚]';
 
@@ -92,7 +125,9 @@ bool? homericDropCapToggle(String text) {
 
 /// Code spans and `[[wiki links]]`: text that is never read as layer
 /// syntax.
-final RegExp _literalPattern = RegExp(r'`[^`\n]+`|\[\[[^\n]*?\]\]');
+final RegExp _literalPattern = RegExp(
+  '$_unescaped`[^`\\n]+`|\\[\\[[^\\n]*?\\]\\]',
+);
 
 typedef _Span = (int, int);
 
@@ -349,7 +384,8 @@ String _stripMarks(String body, {required bool blockStart}) {
           m.end,
           _stripMarks(m.group(1)!, blockStart: false).trim(),
         ),
-      for (final m in scan.strikes) (m.start, m.end, m.group(1)!),
+      for (final m in scan.strikes)
+        (m.start, m.end, _dropEscapes(m.group(1)!)),
       for (final m in scan.images) (m.start, m.end, ''),
       if (atBlockStart)
         for (final c in scan.dropCaps) (c.start, c.end, ''),
@@ -361,6 +397,12 @@ String _stripMarks(String body, {required bool blockStart}) {
         (o) => !identical(o, e) && o.$1 <= e.$1 && o.$2 >= e.$2 && o != e,
       ),
     );
+    // `\*` reads as a plain star, as in the editor; an escape inside an
+    // edit is handled by that edit (or goes with it).
+    for (final at in homericMarkEscapes(line)) {
+      if (edits.any((e) => e.$1 <= at && at < e.$2)) continue;
+      edits.add((at, at + 1, '\u0000'));
+    }
     edits.sort((a, b) => b.$1.compareTo(a.$1));
     if (edits.isEmpty) {
       lines.add(line);
@@ -368,6 +410,10 @@ String _stripMarks(String body, {required bool blockStart}) {
     }
     var out = line;
     for (final (start, end, replacement) in edits) {
+      if (replacement == '\u0000') {
+        out = out.replaceRange(start, end, '');
+        continue;
+      }
       // An aside between two spaces leaves one.
       var cut = end;
       if (replacement.isEmpty &&
@@ -382,6 +428,36 @@ String _stripMarks(String body, {required bool blockStart}) {
     lines.add(out);
   }
   return lines.join('\n');
+}
+
+/// Where each escaping backslash sits in [text]: an odd backslash right
+/// before a mark character that [markdown] (`*`, `=`, `~`, `` ` ``) or
+/// [strike] (`~` alone) reads. Backslashes inside a code span are the
+/// code's own and are left out. The editor folds these away and
+/// [homericStripMarks] drops them, so both read `\~~` as `~~`.
+List<int> homericMarkEscapes(
+  String text, {
+  bool markdown = true,
+  bool strike = true,
+}) {
+  if (!markdown && !strike) return const [];
+  final code = [
+    for (final m in HomericNoteMarks.code.allMatches(text)) (m.start, m.end),
+  ];
+  return [
+    for (final m in HomericNoteMarks.markEscape.allMatches(text))
+      if ((markdown || text[m.start + 1] == '~') &&
+          !code.any((c) => m.start >= c.$1 && m.start < c.$2))
+        m.start,
+  ];
+}
+
+String _dropEscapes(String text) {
+  var out = text;
+  for (final at in homericMarkEscapes(text).reversed) {
+    out = out.replaceRange(at, at + 1, '');
+  }
+  return out;
 }
 
 /// Every image in [body], in order: `(img src|caption)` outside code,

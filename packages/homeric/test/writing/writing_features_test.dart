@@ -566,6 +566,13 @@ void main() {
           .where(isMarkdownMarkHideDecoration)
           .map((d) => (d.start, d.end));
       expect(hides, containsAll([(0, 1), (7, 8)]));
+      // An escaped tick opens no code span.
+      expect(kinds(r'\`plain`'), isNot(contains(HomericMarkKind.code)));
+      // Inside code a backslash is the code's own: nothing folds it.
+      final inCode = derive(r'`C:\*`', HomericSyntax.all)
+          .where(isMarkdownMarkHideDecoration)
+          .map((d) => (d.start, d.end));
+      expect(inCode, isNot(contains((3, 4))));
     });
 
     test('a comment line is its own kind, apart from asides and quotes', () {

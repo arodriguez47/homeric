@@ -1259,7 +1259,7 @@ Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
     );
   }
   // Code `...`
-  for (final m in RegExp(r'`([^`]+)`').allMatches(text)) {
+  for (final m in HomericNoteMarks.code.allMatches(text)) {
     if (!_showsPair(caret, m.start, m.end)) {
       yield markdownMarkHideReplacement(block.id, m.start, m.start + 1);
       yield markdownMarkHideReplacement(block.id, m.end - 1, m.end);
@@ -1272,7 +1272,12 @@ Iterable<Decoration> _markdownMarkDecorations(Block block, {int? caret}) sync* {
     );
   }
   // `\*` reads as a plain star: the backslash folds away like a mark.
+  // Inside code a backslash is the code's own, and stays.
+  final code = [
+    for (final m in HomericNoteMarks.code.allMatches(text)) (m.start, m.end),
+  ];
   for (final m in HomericNoteMarks.markEscape.allMatches(text)) {
+    if (code.any((c) => m.start >= c.$1 && m.start < c.$2)) continue;
     if (_showsPair(caret, m.start, m.start + 2)) continue;
     yield markdownMarkHideReplacement(block.id, m.start, m.start + 1);
   }

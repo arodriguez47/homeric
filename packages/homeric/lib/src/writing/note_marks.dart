@@ -82,7 +82,7 @@ abstract final class HomericNoteMarks {
 
   /// A backslash that escapes a mark's character: hidden like the marks
   /// it stops, shown while the caret is beside it.
-  static final RegExp markEscape = RegExp(r'\\(?=[*=~`+])');
+  static final RegExp markEscape = RegExp(r'\\(?=[*=~`])');
 
   /// `(img src)` or `(img src|caption)`. The source is a file name in the
   /// host's image store or an http(s) URL, so it holds no spaces or
@@ -113,7 +113,7 @@ bool? homericDropCapToggle(String text) {
 
 /// Code spans and `[[wiki links]]`: text that is never read as layer
 /// syntax.
-final RegExp _literalPattern = RegExp(r'`[^`\n]+`|\[\[[^\n]*?\]\]');
+final RegExp _literalPattern = RegExp(r'(?<!\\)`[^`\n]+`|\[\[[^\n]*?\]\]');
 
 typedef _Span = (int, int);
 

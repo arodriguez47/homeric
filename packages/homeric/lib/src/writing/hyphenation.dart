@@ -50,7 +50,8 @@ class HomericHyphenator {
   /// For a word whose language the host does not know: a break both
   /// English and German agree on first, so a German compound and an
   /// English word both break well; failing that, the breaks of the
-  /// language [word] looks like (German with ä, ö, ü or ß, else English).
+  /// language [word] looks like (an umlaut or ß, or clusters such as
+  /// "sch" and "ung", say German; "tion" or "ment" say English).
   static final HomericHyphenator agreed = _Agreed();
 
   static final _german = RegExp('[äöüßÄÖÜẞ]');
@@ -146,10 +147,32 @@ class HomericHyphenator {
 final class _Agreed extends HomericHyphenator {
   _Agreed() : super._('', const [], leftMin: 2, rightMin: 3);
 
-  HomericHyphenator _likely(String word) =>
-      HomericHyphenator._german.hasMatch(word)
-          ? HomericHyphenator.german
-          : HomericHyphenator.english;
+  /// German or English by the letters a word is made of: an umlaut or ß
+  /// settles it; otherwise clusters each language favours are counted.
+  HomericHyphenator _likely(String word) {
+    if (HomericHyphenator._german.hasMatch(word)) {
+      return HomericHyphenator.german;
+    }
+    final lower = word.toLowerCase();
+    int count(List<String> marks) => marks.fold(
+          0,
+          (n, m) => n + m.allMatches(lower).length,
+        );
+    final german = count(_germanMarks);
+    final english = count(_englishMarks);
+    return german > english
+        ? HomericHyphenator.german
+        : HomericHyphenator.english;
+  }
+
+  static const _germanMarks = [
+    'sch', 'tz', 'ung', 'pf', 'chen', 'lich', 'keit', 'heit', 'schaft',
+    'ei', 'ie', 'zw', 'aa', 'ck',
+  ];
+  static const _englishMarks = [
+    'tion', 'ment', 'ism', 'ing', 'th', 'ous', 'ness', 'ship', 'able',
+    'wh', 'ee', 'oo', 'ary', 'ly',
+  ];
 
   @override
   List<int> points(String word) => _likely(word).points(word);
@@ -217,6 +240,9 @@ List<int> homericHyphenBreaks(
     return view - shift * insert.length;
   }
 
+  int toView(int source) =>
+      source + breaks.where((b) => b < source).length * insert.length;
+
   final measure = TextPainter(
     textDirection: textDirection,
     textScaler: textScaler,
@@ -262,29 +288,44 @@ List<int> homericHyphenBreaks(
             !isSpace(view[end]) &&
             view[end - 1] != '-';
         if (cutInside) {
-          var wordStart = end;
-          while (wordStart > 0 && !isSpace(view[wordStart - 1])) {
+          // The word as written, so its breaks come from the whole word
+          // and not from what an earlier hyphen left of it.
+          final cut = toSource(end);
+          var wordStart = cut;
+          while (wordStart > 0 && !isSpace(text[wordStart - 1])) {
             wordStart--;
           }
-          var wordEnd = end;
-          while (wordEnd < view.length && !isSpace(view[wordEnd])) {
+          var wordEnd = cut;
+          while (wordEnd < text.length && !isSpace(text[wordEnd])) {
             wordEnd++;
           }
-          final word = view.substring(wordStart, wordEnd);
+          final word = text.substring(wordStart, wordEnd);
           final hyphenator = pick(word);
           if (hyphenator != null) {
-            tiers:
+            // Each tier's last break that fits. A preferred tier's break
+            // is taken when it fills at least half the line; otherwise
+            // the break that fills the line most, from any tier.
+            int? fullest;
+            var fullestWidth = 0.0;
             for (final points in hyphenator.tiers(word)) {
               for (final p in points.reversed) {
                 final at = wordStart + p;
-                if (at > end || at <= lineStart) continue;
-                final head = view.substring(lineStart, at).trimLeft();
-                if (wide('$head-') <= width) {
-                  found = toSource(at);
-                  break tiers;
+                if (breaks.contains(at)) continue;
+                final viewAt = toView(at);
+                if (viewAt > end || viewAt <= lineStart) continue;
+                final head = view.substring(lineStart, viewAt).trimLeft();
+                final w = wide('$head-');
+                if (w > width) continue;
+                if (w >= width / 2) found = at;
+                if (w > fullestWidth) {
+                  fullest = at;
+                  fullestWidth = w;
                 }
+                break;
               }
+              if (found != null) break;
             }
+            found ??= fullest;
           }
           if (found != null) break;
         }

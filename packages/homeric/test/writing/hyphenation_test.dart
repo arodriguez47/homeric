@@ -47,6 +47,12 @@ void main() {
           .tiers('Rechtsschutzversicherungsgesellschaften');
       expect(tiers.first, containsAll([15, 25, 27]));
       expect(tiers.first, isNot(contains(7)), reason: 'Rechtss-chutz');
+      // Without an agreed break, a German-looking word takes German ones.
+      expect(tiers.last, HomericHyphenator.german.points(
+          'Rechtsschutzversicherungsgesellschaften'));
+      expect(HomericHyphenator.agreed.tiers('Antidisestablishmentarianism')
+          .last, HomericHyphenator.english.points(
+              'Antidisestablishmentarianism'));
       // An umlaut says German.
       expect(HomericHyphenator.agreed.points('Lebensabschnittsgefährte'),
           HomericHyphenator.german.points('Lebensabschnittsgefährte'));
@@ -63,6 +69,23 @@ void main() {
         homericHyphenBreaks(word, style: style, width: 200),
         [15, 27],
       );
+    });
+
+    test('later lines break at the whole word\'s syllables', () {
+      // 11 squares a line: no break both languages agree on fits the
+      // first line, so the German one does ("sch" says German); a short
+      // agreed break that fills under half a line gives way too.
+      const word = 'Rechtsschutzversicherungsgesellschaften';
+      final breaks = homericHyphenBreaks(word, style: style, width: 110);
+      final german = HomericHyphenator.german.points(word);
+      expect(breaks, everyElement(isIn(german)));
+      expect(breaks.first, 6, reason: 'Rechts-');
+      var start = 0;
+      for (final b in breaks) {
+        expect(b - start, lessThanOrEqualTo(10));
+        start = b;
+      }
+      expect(word.length - start, lessThanOrEqualTo(11));
     });
 
     test('a line that ends at a space needs no hyphen', () {

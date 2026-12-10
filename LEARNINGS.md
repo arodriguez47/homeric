@@ -1681,3 +1681,25 @@ until the keyboard passes it. Probe: Histos
 **Rule going forward:** a caret that was visible stays visible when the
 viewport shrinks; a caret the writer scrolled away from stays where it
 is. If a second host needs this, move it into Homeric.
+
+## Claude — 2026-12-09 — Flutter draws no hyphen, and fills a line with an overlong word
+
+**Symptom:** a heading word wider than its line breaks on whatever
+letter fills the line, with no hyphen. A soft hyphen (U+00AD) in the
+word does give Flutter a break opportunity, but it draws nothing there.
+A zero-width space after a drawn hyphen doesn't help either: when the
+rest of the word is too long for any line, Flutter's line breaker fills
+the current line with that word's letters rather than moving it down to
+the break opportunity.
+
+**Fix:** `homericHyphenBreaks` lays the text out the way Flutter will,
+finds each line that ends inside a word, and moves that break back to
+the last syllable break (Liang's TeX patterns) that still fits once a
+hyphen is added. `homericHyphenDecorationsFor` then replaces the letter
+before each break with `letter-\n`, which is view-only, so the stored
+words never change. The hard break is what makes Flutter honour the
+break. Hosts apply it only while the caret is outside the block.
+
+**Also:** a `TextPainter` that is reused can answer `getLineBoundary`
+with the line boxes of its previous text. Build a fresh painter whenever
+the text changes between measurements.

@@ -1,0 +1,185 @@
+name: Verify Codex cloud review
+run-name: Verify Codex cloud review for PR ${{ inputs.pr }}
+
+# Dispatch only, by repo policy: no pull_request, push or schedule triggers.
+# A success is a snapshot. Dispatch a fresh run immediately before merging.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      sha:
+        description: Expected head commit SHA (40 characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+concurrency:
+  group: codex-cloud-review-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No checkout. Read only GitHub metadata, never PR code or commands.
+      - name: Verify the connector summary and unresolved threads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+        shell: python
+        run: |
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          # Manual policy: this check never runs on its own and cannot notice later
+          # review changes, so a success only describes the moment it ran. Dispatch
+          # it again immediately before every merge, after each push and after any
+          # review thread opens, reopens or resolves. Every run first marks the
+          # commit pending, so a run that errors or times out never leaves an
+          # earlier success standing. A commit status is not tied to one PR: the
+          # description names the PR it verified, and a merge must confirm that it
+          # names the PR being merged and was written by that merge's own dispatch.
+
+          CONTEXT = "Codex / cloud review"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          number = os.environ["PR_NUMBER"]
+          if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
+              sys.exit("Invalid PR number")
+          sha = os.environ["EXPECTED_SHA"].strip().lower()
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("Invalid head SHA: pass the full 40-character commit")
+          owner, name = repo.split("/")
+          url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+          RETARGET_EVENTS = {"base_ref_changed", "automatic_base_change_succeeded"}
+
+          def when(stamp):
+              return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+          def api(route, *args):
+              return json.loads(subprocess.check_output(["gh", "api", route, *args]))
+
+          def status(sha, state, description):
+              api(f"repos/{repo}/statuses/{sha}", "-f", "context=" + CONTEXT,
+                  "-f", "state=" + state, "-f", "description=" + description[:140],
+                  "-f", "target_url=" + url)
+
+          def current():
+              pr = api(f"repos/{repo}/pulls/{number}")
+              if pr["base"]["ref"] != "main" or pr["draft"] or pr["state"] != "open":
+                  sys.exit("Expected an open, ready PR targeting main")
+              return pr["head"]["sha"]
+
+
+          def shared(sha):
+              # A commit status belongs to the commit, not the PR. Refuse when
+              # another open PR has the same head, so it cannot inherit this result.
+              pages = api(f"repos/{repo}/pulls?state=open&per_page=100",
+                          "--paginate", "--slurp")
+              return sorted(pr["number"] for page in pages for pr in page
+                            if pr["head"]["sha"] == sha and str(pr["number"]) != number)
+
+          def reviewed(sha):
+              pages = api(f"repos/{repo}/issues/{number}/comments?per_page=100",
+                          "--paginate", "--slurp")
+              summaries = []
+              for page in pages:
+                  for comment in page:
+                      author = comment["user"] or {}
+                      app = comment.get("performed_via_github_app") or {}
+                      if author.get("id") != 199175422 or app.get("id") != 1144995:
+                          continue
+                      body = comment["body"] or ""
+                      if body.startswith("<!-- codex-pull-request-review-summary -->"):
+                          summaries.append(comment)
+              if len(summaries) != 1:
+                  return False
+              body = summaries[0]["body"] or ""
+              # A retarget, manual or automatic, keeps the head SHA but changes the
+              # diff under review. Refuse a Code Review that finished before it.
+              # The summary's own timestamp moves with any later review kind, so
+              # read the Code Review row's completion time instead.
+              events = api(f"repos/{repo}/issues/{number}/events?per_page=100",
+                           "--paginate", "--slurp")
+              retargets = [when(event["created_at"]) for page in events for event in page
+                           if event.get("event") in RETARGET_EVENTS]
+              if retargets:
+                  row = re.search(r"^\|[^|\n]*\*\*Code Review\*\*[^\n]*"
+                                  r'<relative-time datetime="([^"]+)"', body, re.M)
+                  if not row or when(row[1]) <= max(retargets):
+                      return False
+              # Fail closed if Codex changes its machine-readable summary format.
+              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$", body, re.M)
+              if not match:
+                  return False
+              review = json.loads(match[1])["code_review"]
+              return (review["commit_sha"] == sha and review["status"] == "completed"
+                      and review["has_unresolved_findings"] is False)
+
+          def resolved():
+              query = """
+              query($owner:String!, $name:String!, $pr:Int!, $endCursor:String) {
+                repository(owner:$owner, name:$name) {
+                  pullRequest(number:$pr) {
+                    reviewThreads(first:100, after:$endCursor) {
+                      nodes { isResolved comments(first:1) { nodes { author { login } } } }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+              }"""
+              pages = api("graphql", "--paginate", "--slurp", "-f", "query="+query,
+                          "-f", "owner="+owner, "-f", "name="+name, "-F", "pr="+number)
+              for page in pages:
+                  threads = page["data"]["repository"]["pullRequest"]["reviewThreads"]
+                  for thread in threads["nodes"]:
+                      if not thread["isResolved"]:
+                          roots = thread["comments"]["nodes"]
+                          if not roots or (roots[0]["author"] or {}).get("login") != "coderabbitai":
+                              return False
+              return bool(pages)
+
+          # Withdraw any earlier result on the expected commit before any lookup.
+          status(sha, "pending", f"Verifying PR #{number}")
+          try:
+              others = shared(sha)
+              if current() != sha:
+                  reason = "This commit is not the PR's current head. Dispatch with the current SHA."
+              elif others:
+                  reason = ("Head commit is shared with PR " +
+                            ", ".join(f"#{n}" for n in others) + "; push a distinct commit")
+              elif not reviewed(sha):
+                  reason = ("Waiting for a completed Codex review with no open findings "
+                            "on this commit and base")
+              elif not resolved():
+                  reason = "Resolve outstanding review threads and run verification again"
+              elif current() != sha:
+                  reason = "Head changed during verification. Run again on the new commit."
+              elif shared(sha):
+                  reason = "Another PR now shares this head commit; push a distinct commit"
+              else:
+                  reason = ""
+          except SystemExit as error:  # the PR closed, became a draft or retargeted
+              reason = str(error.code) or "Verification stopped"
+          except Exception as error:  # API errors, bad data: fail closed
+              reason = f"Verification error: {type(error).__name__}"
+          status(sha, "failure" if reason else "success",
+                 reason or f"Codex reviewed PR #{number} at this commit; re-run before merging")
+          if reason:
+              sys.exit(reason)
+          print(f"Verified Codex review of {repo} PR #{number} at {sha}")

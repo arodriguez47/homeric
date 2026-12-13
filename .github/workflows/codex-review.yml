@@ -69,6 +69,11 @@ jobs:
                   sys.exit("Expected an open, ready PR targeting main")
               return pr["head"]["sha"]
 
+          def head():
+              # The head SHA alone, so the earlier result is withdrawn before any
+              # eligibility check can stop the run.
+              return api(f"repos/{repo}/pulls/{number}")["head"]["sha"]
+
           def shared(sha):
               # A commit status belongs to the commit, not the PR. Refuse when
               # another open PR has the same head, so it cannot inherit this result.
@@ -123,12 +128,14 @@ jobs:
                               return False
               return bool(pages)
 
-          sha = current()
-          # Withdraw any earlier result before reading review metadata.
+          sha = head()
+          # Withdraw any earlier result before checking eligibility or review metadata.
           status(sha, "pending", f"Verifying PR #{number}")
           try:
               others = shared(sha)
-              if others:
+              if current() != sha:
+                  reason = "Head changed during verification. Run again on the new commit."
+              elif others:
                   reason = ("Head commit is shared with PR " +
                             ", ".join(f"#{n}" for n in others) + "; push a distinct commit")
               elif not reviewed(sha):

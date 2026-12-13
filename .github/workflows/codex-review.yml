@@ -1,0 +1,118 @@
+name: Verify Codex cloud review
+run-name: Verify Codex cloud review for PR ${{ inputs.pr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+concurrency:
+  group: codex-cloud-review-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No checkout. Read only GitHub metadata, never PR code or commands.
+      - name: Verify the connector summary and unresolved threads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          number = os.environ["PR_NUMBER"]
+          if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
+              sys.exit("Invalid PR number")
+          owner, name = repo.split("/")
+
+          def api(route, *args):
+              return json.loads(subprocess.check_output(["gh", "api", route, *args]))
+
+          def current():
+              pr = api(f"repos/{repo}/pulls/{number}")
+              if pr["base"]["ref"] != "main" or pr["draft"] or pr["state"] != "open":
+                  sys.exit("Expected an open, ready PR targeting main")
+              return pr["head"]["sha"]
+
+          def reviewed(sha):
+              pages = api(f"repos/{repo}/issues/{number}/comments?per_page=100",
+                          "--paginate", "--slurp")
+              summaries = []
+              for page in pages:
+                  for comment in page:
+                      author = comment["user"] or {}
+                      app = comment.get("performed_via_github_app") or {}
+                      if author.get("id") != 199175422 or app.get("id") != 1144995:
+                          continue
+                      body = comment["body"] or ""
+                      if body.startswith("<!-- codex-pull-request-review-summary -->"):
+                          summaries.append(body)
+              if len(summaries) != 1:
+                  return False
+              # Fail closed if Codex changes its machine-readable summary format.
+              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$", summaries[0], re.M)
+              if not match:
+                  return False
+              review = json.loads(match[1])["code_review"]
+              return (review["commit_sha"] == sha and review["status"] == "completed"
+                      and review["has_unresolved_findings"] is False)
+
+          def resolved():
+              query = """
+              query($owner:String!, $name:String!, $pr:Int!, $endCursor:String) {
+                repository(owner:$owner, name:$name) {
+                  pullRequest(number:$pr) {
+                    reviewThreads(first:100, after:$endCursor) {
+                      nodes { isResolved comments(first:1) { nodes { author { login } } } }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+              }"""
+              pages = api("graphql", "--paginate", "--slurp", "-f", "query="+query,
+                          "-f", "owner="+owner, "-f", "name="+name, "-F", "pr="+number)
+              for page in pages:
+                  threads = page["data"]["repository"]["pullRequest"]["reviewThreads"]
+                  for thread in threads["nodes"]:
+                      if not thread["isResolved"]:
+                          roots = thread["comments"]["nodes"]
+                          if not roots or (roots[0]["author"] or {}).get("login") != "coderabbitai":
+                              return False
+              return bool(pages)
+
+          sha = current()
+          if not reviewed(sha):
+              reason = "Waiting for a completed Codex review with no open findings on this commit"
+          elif not resolved():
+              reason = "Resolve outstanding review threads and run verification again"
+          else:
+              reason = ""
+          if current() != sha:
+              sys.exit("Head changed during verification. Run again on the new commit.")
+          url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          api(f"repos/{repo}/statuses/{sha}", "-f", "context=Codex / cloud review",
+              "-f", "state=" + ("failure" if reason else "success"),
+              "-f", "description=" + (reason or "Codex reviewed the latest commit"),
+              "-f", "target_url=" + url)
+          if reason:
+              sys.exit(reason)
+          print(f"Verified Codex review of {repo} PR #{number} at {sha}")

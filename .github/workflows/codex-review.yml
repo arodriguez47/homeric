@@ -10,6 +10,10 @@ on:
         description: Pull request number
         required: true
         type: string
+      sha:
+        description: Expected head commit SHA (40 characters)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr }}
+          EXPECTED_SHA: ${{ inputs.sha }}
         shell: python
         run: |
           import json
@@ -45,13 +50,18 @@ jobs:
           # it again immediately before every merge, after each push and after any
           # review thread opens, reopens or resolves. Every run first marks the
           # commit pending, so a run that errors or times out never leaves an
-          # earlier success standing.
+          # earlier success standing. A commit status is not tied to one PR: the
+          # description names the PR it verified, and a merge must confirm that it
+          # names the PR being merged and was written by that merge's own dispatch.
 
           CONTEXT = "Codex / cloud review"
           repo = os.environ["GITHUB_REPOSITORY"]
           number = os.environ["PR_NUMBER"]
           if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
               sys.exit("Invalid PR number")
+          sha = os.environ["EXPECTED_SHA"].strip().lower()
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("Invalid head SHA: pass the full 40-character commit")
           owner, name = repo.split("/")
           url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
 
@@ -69,10 +79,6 @@ jobs:
                   sys.exit("Expected an open, ready PR targeting main")
               return pr["head"]["sha"]
 
-          def head():
-              # The head SHA alone, so the earlier result is withdrawn before any
-              # eligibility check can stop the run.
-              return api(f"repos/{repo}/pulls/{number}")["head"]["sha"]
 
           def shared(sha):
               # A commit status belongs to the commit, not the PR. Refuse when
@@ -94,11 +100,20 @@ jobs:
                           continue
                       body = comment["body"] or ""
                       if body.startswith("<!-- codex-pull-request-review-summary -->"):
-                          summaries.append(body)
+                          summaries.append(comment)
               if len(summaries) != 1:
                   return False
+              # A retarget keeps the head SHA but changes the diff under review.
+              # Refuse a summary last written before the latest base change.
+              events = api(f"repos/{repo}/issues/{number}/timeline?per_page=100",
+                           "--paginate", "--slurp")
+              retargets = [event["created_at"] for page in events for event in page
+                           if event.get("event") == "base_ref_changed"]
+              if retargets and max(retargets) >= summaries[0]["updated_at"]:
+                  return False
               # Fail closed if Codex changes its machine-readable summary format.
-              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$", summaries[0], re.M)
+              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$",
+                                summaries[0]["body"] or "", re.M)
               if not match:
                   return False
               review = json.loads(match[1])["code_review"]
@@ -128,18 +143,18 @@ jobs:
                               return False
               return bool(pages)
 
-          sha = head()
-          # Withdraw any earlier result before checking eligibility or review metadata.
+          # Withdraw any earlier result on the expected commit before any lookup.
           status(sha, "pending", f"Verifying PR #{number}")
           try:
               others = shared(sha)
               if current() != sha:
-                  reason = "Head changed during verification. Run again on the new commit."
+                  reason = "This commit is not the PR's current head. Dispatch with the current SHA."
               elif others:
                   reason = ("Head commit is shared with PR " +
                             ", ".join(f"#{n}" for n in others) + "; push a distinct commit")
               elif not reviewed(sha):
-                  reason = "Waiting for a completed Codex review with no open findings on this commit"
+                  reason = ("Waiting for a completed Codex review with no open findings "
+                            "on this commit and base")
               elif not resolved():
                   reason = "Resolve outstanding review threads and run verification again"
               elif current() != sha:

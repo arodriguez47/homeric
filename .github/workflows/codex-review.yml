@@ -1,6 +1,8 @@
 name: Verify Codex cloud review
 run-name: Verify Codex cloud review for PR ${{ inputs.pr }}
 
+# Dispatch only, by repo policy: no pull_request, push or schedule triggers.
+# A success is a snapshot. Dispatch a fresh run immediately before merging.
 on:
   workflow_dispatch:
     inputs:
@@ -38,20 +40,42 @@ jobs:
           import subprocess
           import sys
 
+          # Manual policy: this check never runs on its own and cannot notice later
+          # review changes, so a success only describes the moment it ran. Dispatch
+          # it again immediately before every merge, after each push and after any
+          # review thread opens, reopens or resolves. Every run first marks the
+          # commit pending, so a run that errors or times out never leaves an
+          # earlier success standing.
+
+          CONTEXT = "Codex / cloud review"
           repo = os.environ["GITHUB_REPOSITORY"]
           number = os.environ["PR_NUMBER"]
           if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
               sys.exit("Invalid PR number")
           owner, name = repo.split("/")
+          url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
 
           def api(route, *args):
               return json.loads(subprocess.check_output(["gh", "api", route, *args]))
+
+          def status(sha, state, description):
+              api(f"repos/{repo}/statuses/{sha}", "-f", "context=" + CONTEXT,
+                  "-f", "state=" + state, "-f", "description=" + description[:140],
+                  "-f", "target_url=" + url)
 
           def current():
               pr = api(f"repos/{repo}/pulls/{number}")
               if pr["base"]["ref"] != "main" or pr["draft"] or pr["state"] != "open":
                   sys.exit("Expected an open, ready PR targeting main")
               return pr["head"]["sha"]
+
+          def shared(sha):
+              # A commit status belongs to the commit, not the PR. Refuse when
+              # another open PR has the same head, so it cannot inherit this result.
+              pages = api(f"repos/{repo}/pulls?state=open&per_page=100",
+                          "--paginate", "--slurp")
+              return sorted(pr["number"] for page in pages for pr in page
+                            if pr["head"]["sha"] == sha and str(pr["number"]) != number)
 
           def reviewed(sha):
               pages = api(f"repos/{repo}/issues/{number}/comments?per_page=100",
@@ -100,19 +124,29 @@ jobs:
               return bool(pages)
 
           sha = current()
-          if not reviewed(sha):
-              reason = "Waiting for a completed Codex review with no open findings on this commit"
-          elif not resolved():
-              reason = "Resolve outstanding review threads and run verification again"
-          else:
-              reason = ""
-          if current() != sha:
-              sys.exit("Head changed during verification. Run again on the new commit.")
-          url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-          api(f"repos/{repo}/statuses/{sha}", "-f", "context=Codex / cloud review",
-              "-f", "state=" + ("failure" if reason else "success"),
-              "-f", "description=" + (reason or "Codex reviewed the latest commit"),
-              "-f", "target_url=" + url)
+          # Withdraw any earlier result before reading review metadata.
+          status(sha, "pending", f"Verifying PR #{number}")
+          try:
+              others = shared(sha)
+              if others:
+                  reason = ("Head commit is shared with PR " +
+                            ", ".join(f"#{n}" for n in others) + "; push a distinct commit")
+              elif not reviewed(sha):
+                  reason = "Waiting for a completed Codex review with no open findings on this commit"
+              elif not resolved():
+                  reason = "Resolve outstanding review threads and run verification again"
+              elif current() != sha:
+                  reason = "Head changed during verification. Run again on the new commit."
+              elif shared(sha):
+                  reason = "Another PR now shares this head commit; push a distinct commit"
+              else:
+                  reason = ""
+          except SystemExit as error:  # the PR closed, became a draft or retargeted
+              reason = str(error.code) or "Verification stopped"
+          except Exception as error:  # API errors, bad data: fail closed
+              reason = f"Verification error: {type(error).__name__}"
+          status(sha, "failure" if reason else "success",
+                 reason or f"Codex reviewed PR #{number} at this commit; re-run before merging")
           if reason:
               sys.exit(reason)
           print(f"Verified Codex review of {repo} PR #{number} at {sha}")

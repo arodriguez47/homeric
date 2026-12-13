@@ -39,6 +39,7 @@ jobs:
           EXPECTED_SHA: ${{ inputs.sha }}
         shell: python
         run: |
+          import datetime
           import json
           import os
           import re
@@ -64,6 +65,11 @@ jobs:
               sys.exit("Invalid head SHA: pass the full 40-character commit")
           owner, name = repo.split("/")
           url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+          RETARGET_EVENTS = {"base_ref_changed", "automatic_base_change_succeeded"}
+
+          def when(stamp):
+              return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
           def api(route, *args):
               return json.loads(subprocess.check_output(["gh", "api", route, *args]))
@@ -103,17 +109,22 @@ jobs:
                           summaries.append(comment)
               if len(summaries) != 1:
                   return False
-              # A retarget keeps the head SHA but changes the diff under review.
-              # Refuse a summary last written before the latest base change.
-              events = api(f"repos/{repo}/issues/{number}/timeline?per_page=100",
+              body = summaries[0]["body"] or ""
+              # A retarget, manual or automatic, keeps the head SHA but changes the
+              # diff under review. Refuse a Code Review that finished before it.
+              # The summary's own timestamp moves with any later review kind, so
+              # read the Code Review row's completion time instead.
+              events = api(f"repos/{repo}/issues/{number}/events?per_page=100",
                            "--paginate", "--slurp")
-              retargets = [event["created_at"] for page in events for event in page
-                           if event.get("event") == "base_ref_changed"]
-              if retargets and max(retargets) >= summaries[0]["updated_at"]:
-                  return False
+              retargets = [when(event["created_at"]) for page in events for event in page
+                           if event.get("event") in RETARGET_EVENTS]
+              if retargets:
+                  row = re.search(r"^\|[^|\n]*\*\*Code Review\*\*[^\n]*"
+                                  r'<relative-time datetime="([^"]+)"', body, re.M)
+                  if not row or when(row[1]) <= max(retargets):
+                      return False
               # Fail closed if Codex changes its machine-readable summary format.
-              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$",
-                                summaries[0]["body"] or "", re.M)
+              match = re.search(r"^<!-- codex-review-state:v1 (.+) -->$", body, re.M)
               if not match:
                   return False
               review = json.loads(match[1])["code_review"]

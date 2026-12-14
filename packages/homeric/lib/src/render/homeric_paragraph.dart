@@ -1519,6 +1519,7 @@ class RenderHomericParagraph extends RenderBox
               range: wash.range,
               band: wash.band,
               painter: wash.painter,
+              fit: wash.fit,
               spec: (wash.spec! as SolidWashSpec)
                   .withReach(kInkWashUnderReach),
             ),

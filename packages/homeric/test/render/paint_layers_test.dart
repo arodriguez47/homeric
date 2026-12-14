@@ -245,6 +245,58 @@ void main() {
       );
     });
 
+    testWidgets(
+        'an ink-only wash lands on the glyphs in their own layer, never on '
+        'the ground around them', (tester) async {
+      final source = sourceOf('ab');
+      final fullRange = DocRange(DocOffset.zero, const DocOffset(2));
+      final underline = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: underlinePainter,
+        spec: const UnderlineSpec(Color(0xFF00FF00)),
+      );
+      final dim = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+      );
+
+      await tester.pumpWidget(harness(
+          HomericParagraph(source: source, paintLayers: [dim, underline])));
+
+      // Glyphs, then the marks that dim with them, then the wash composited
+      // onto what's drawn (srcATop), all inside one saved layer.
+      expect(
+        renderOf(tester),
+        paints
+          ..something((method, args) => method == #saveLayer)
+          ..paragraph()
+          ..line(color: const Color(0xFF00FF00))
+          ..something((method, args) {
+            if (method != #drawRect) return false;
+            final paint = args[1] as Paint;
+            return paint.blendMode == BlendMode.srcATop;
+          })
+          ..restore(),
+      );
+    });
+
+    testWidgets('a plain wash stays a plain fill with no layer',
+        (tester) async {
+      final source = sourceOf('ab');
+      final wash = PaintLayer(
+        range: DocRange(DocOffset.zero, const DocOffset(2)),
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF)),
+      );
+      await tester.pumpWidget(
+          harness(HomericParagraph(source: source, paintLayers: [wash])));
+      expect(renderOf(tester), paintsExactlyCountTimes(#saveLayer, 0));
+    });
+
     testWidgets('golden: decorated paragraph (underlay wash + overlay line)',
         (tester) async {
       final source = sourceOf('hello homeric',

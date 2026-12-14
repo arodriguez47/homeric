@@ -98,6 +98,7 @@
 ///   publishing a change signal an overlay consumes.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -1461,21 +1462,48 @@ class RenderHomericParagraph extends RenderBox
       paintLayerBand(context.canvas, offset, geometry, _underlayLayers,
           PaintBand.underlay);
     }
+    // An ink-only wash (focus dimming) composites onto the glyphs alone:
+    // the glyphs and those washes go into a layer of their own, so a wash
+    // never covers the ground between letters. Children join the layer
+    // when they paint into this canvas; one that composites a layer of its
+    // own paints after it, undimmed, rather than split the layer.
+    final inkLayer = geometry != null && needsInkLayer(_overlayLayers);
+    final childrenInLayer = inkLayer && !needsCompositing;
+    if (inkLayer) {
+      final reach = math.max(size.height, 48.0);
+      context.canvas.saveLayer((offset & size).inflate(reach), Paint());
+    }
     context.canvas.drawParagraph(paragraph, offset);
-    // Children paint after the glyphs, at their placeholder boxes; a
-    // null offset means no box this layout — skipped.
-    for (var child = firstChild; child != null; child = childAfter(child)) {
-      final parentData = child.parentData! as HomericSlotParentData;
-      final childOffset = parentData.offset;
-      if (childOffset != null) {
-        context.paintChild(child, offset + childOffset);
+    void paintChildren() {
+      // Children paint after the glyphs, at their placeholder boxes; a
+      // null offset means no box this layout — skipped.
+      for (var child = firstChild; child != null; child = childAfter(child)) {
+        final parentData = child.parentData! as HomericSlotParentData;
+        final childOffset = parentData.offset;
+        if (childOffset != null) {
+          context.paintChild(child, offset + childOffset);
+        }
       }
     }
-    if (geometry != null) {
+
+    if (!inkLayer || childrenInLayer) paintChildren();
+    if (inkLayer) {
+      // Underlines and marks inside the layer too, so they dim with
+      // their words; the ink-only washes last, over everything drawn.
+      paintLayerBand(context.canvas, offset, geometry,
+          _overlayLayers.where((l) => !_isInkOnly(l)).toList(),
+          PaintBand.overlay);
+      paintLayerBand(context.canvas, offset, geometry,
+          _overlayLayers.where(_isInkOnly).toList(), PaintBand.overlay);
+      context.canvas.restore();
+      if (!childrenInLayer) paintChildren();
+    } else if (geometry != null) {
       paintLayerBand(
           context.canvas, offset, geometry, _overlayLayers, PaintBand.overlay);
     }
   }
+
+  static bool _isInkOnly(PaintLayer layer) => needsInkLayer([layer]);
 
   @override
   bool hitTestSelf(Offset position) => true;

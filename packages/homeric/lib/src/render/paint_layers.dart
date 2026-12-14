@@ -232,7 +232,7 @@ bool _touch(TextBox a, TextBox b) =>
 @immutable
 final class SolidWashSpec {
   /// Creates a wash spec painting solid [color].
-  const SolidWashSpec(this.color, {this.inkOnly = false});
+  const SolidWashSpec(this.color, {this.inkOnly = false, this.reach = 0});
 
   /// The fill color. Callers that animate a dim amount fold it into this
   /// color (e.g. `baseColor.withOpacity(amount)`) — the spec itself is
@@ -250,22 +250,34 @@ final class SolidWashSpec {
   /// composited onto them ([BlendMode.srcATop]).
   final bool inkOnly;
 
+  /// How far below its fragment the wash reaches. The paragraph sets it
+  /// ([kInkWashUnderReach]) for the pass that fades the marks drawn under
+  /// the words, which run in a layer of their own so the reach never
+  /// touches the next line's glyphs.
+  final double reach;
+
+  /// This spec with [reach] set.
+  SolidWashSpec withReach(double reach) =>
+      SolidWashSpec(color, inkOnly: inkOnly, reach: reach);
+
   @override
   bool operator ==(Object other) =>
       other is SolidWashSpec &&
       other.color == color &&
-      other.inkOnly == inkOnly;
+      other.inkOnly == inkOnly &&
+      other.reach == reach;
 
   @override
-  int get hashCode => Object.hash(color, inkOnly);
+  int get hashCode => Object.hash(color, inkOnly, reach);
 
   @override
-  String toString() =>
-      'SolidWashSpec($color${inkOnly ? ', inkOnly' : ''})';
+  String toString() => 'SolidWashSpec($color'
+      '${inkOnly ? ', inkOnly' : ''}${reach != 0 ? ', reach: $reach' : ''})';
 }
 
-/// How far below its fragment an [SolidWashSpec.inkOnly] wash reaches:
-/// room for a reference underline's gap and stroke (and a heavier one).
+/// How far below its fragment an [SolidWashSpec.inkOnly] wash reaches
+/// when it fades the overlay marks under its words: room for a reference
+/// underline's gap and stroke (and a heavier one).
 const double kInkWashUnderReach = 4.0;
 
 /// Whether any of [layers] is an [SolidWashSpec.inkOnly] wash: the
@@ -281,17 +293,14 @@ bool needsInkLayer(Iterable<PaintLayer> layers) => layers.any(
 /// wash all fit this shape; only the color, possibly animated frame to
 /// frame, differs). [spec] must be a [SolidWashSpec].
 ///
-/// An [SolidWashSpec.inkOnly] wash reaches [kInkWashUnderReach] below the
-/// fragment, so a mark drawn just under its words (an [underlinePainter]
-/// line) fades with them; being composited onto ink alone, the reach
-/// touches nothing else.
+/// [SolidWashSpec.reach] extends the fill below the fragment.
 void solidWashPainter(Canvas canvas, Rect rect, Object? spec) {
   final wash = spec! as SolidWashSpec;
   canvas.drawRect(
-    wash.inkOnly
-        ? Rect.fromLTRB(
-            rect.left, rect.top, rect.right, rect.bottom + kInkWashUnderReach)
-        : rect,
+    wash.reach == 0
+        ? rect
+        : Rect.fromLTRB(
+            rect.left, rect.top, rect.right, rect.bottom + wash.reach),
     Paint()
       ..color = wash.color
       ..blendMode = wash.inkOnly ? BlendMode.srcATop : BlendMode.srcOver,

@@ -266,19 +266,21 @@ void main() {
       await tester.pumpWidget(harness(
           HomericParagraph(source: source, paintLayers: [dim, underline])));
 
-      // Glyphs, then the marks that dim with them, then the wash composited
-      // onto what's drawn (srcATop), all inside one saved layer.
+      // The glyphs and the wash composited onto them (srcATop) in one
+      // layer; the marks, faded by the same wash, in a second one above.
+      bool isWash(Symbol method, List<dynamic> args) =>
+          method == #drawRect &&
+          (args[1] as Paint).blendMode == BlendMode.srcATop;
       expect(
         renderOf(tester),
         paints
           ..something((method, args) => method == #saveLayer)
           ..paragraph()
+          ..something(isWash)
+          ..restore()
+          ..something((method, args) => method == #saveLayer)
           ..line(color: const Color(0xFF00FF00))
-          ..something((method, args) {
-            if (method != #drawRect) return false;
-            final paint = args[1] as Paint;
-            return paint.blendMode == BlendMode.srcATop;
-          })
+          ..something(isWash)
           ..restore(),
       );
     });
@@ -332,12 +334,16 @@ void main() {
           ..something(isWash)
           ..restore()
           ..rect(color: boxedColor)
-          ..line(color: const Color(0xFF00FF00)),
+          ..something((method, args) => method == #saveLayer)
+          ..line(color: const Color(0xFF00FF00))
+          ..something(isWash)
+          ..restore(),
       );
     });
 
-    testWidgets('an ink-only wash reaches under its words, where an '
-        'underline is drawn', (tester) async {
+    testWidgets(
+        'on the glyphs the wash keeps to its line; it reaches under the '
+        'words only for the marks, in their own layer', (tester) async {
       final source = sourceOf('ab');
       final range = DocRange(DocOffset.zero, const DocOffset(2));
       await tester.pumpWidget(harness(HomericParagraph(
@@ -349,6 +355,12 @@ void main() {
             painter: solidWashPainter,
             spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
           ),
+          PaintLayer(
+            range: range,
+            band: PaintBand.overlay,
+            painter: underlinePainter,
+            spec: const UnderlineSpec(Color(0xFF00FF00)),
+          ),
         ],
       )));
       final fragment =
@@ -359,11 +371,34 @@ void main() {
       expect(
         renderOf(tester),
         paints
+          ..paragraph()
+          // Over the glyphs: the line's own box, never into the next line.
+          ..rect(rect: fragment.toRect())
+          ..restore()
+          ..line(color: const Color(0xFF00FF00))
+          // Over the marks: down to the underline.
           ..rect(
             rect: Rect.fromLTRB(fragment.left, fragment.top, fragment.right,
                 fragment.bottom + kInkWashUnderReach),
-          ),
+          )
+          ..restore(),
       );
+    });
+
+    testWidgets('a dimmed line with no marks opens no second layer',
+        (tester) async {
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: sourceOf('ab'),
+        paintLayers: [
+          PaintLayer(
+            range: DocRange(DocOffset.zero, const DocOffset(2)),
+            band: PaintBand.overlay,
+            painter: solidWashPainter,
+            spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+          ),
+        ],
+      )));
+      expect(renderOf(tester), paintsExactlyCountTimes(#saveLayer, 1));
     });
 
     testWidgets('a plain wash stays a plain fill with no layer',

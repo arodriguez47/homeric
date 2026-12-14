@@ -1463,19 +1463,15 @@ class RenderHomericParagraph extends RenderBox
           PaintBand.underlay);
     }
     // An ink-only wash (focus dimming) composites onto the glyphs alone:
-    // the glyphs and those washes go into a layer of their own, so a wash
-    // never covers the ground between letters. A child that paints into
-    // this canvas joins the layer and dims with the words; one that
-    // composites a layer of its own paints after it, undimmed, rather than
-    // split the layer, and the ordinary overlays then follow it so they
-    // stay on top.
+    // the glyphs, and the slot children that paint into this canvas, go
+    // into a layer of their own and the wash lands on what they drew, so
+    // it never covers the ground between letters. A child that composites
+    // a layer of its own paints after it, undimmed, rather than split the
+    // layer. The ordinary overlays (underlines, marks) come last, above
+    // every child, in a second layer that the wash fades too: there it
+    // reaches under the words to a mark drawn below them, and touches no
+    // glyph of the next line, which lives in the first layer.
     final inkLayer = geometry != null && needsInkLayer(_overlayLayers);
-    if (inkLayer) {
-      final reach = math.max(size.height, 48.0);
-      context.canvas.saveLayer((offset & size).inflate(reach), Paint());
-    }
-    context.canvas.drawParagraph(paragraph, offset);
-    var composited = false;
     void paintChildren({bool? compositing}) {
       // Children paint after the glyphs, at their placeholder boxes; a
       // null offset means no box this layout — skipped.
@@ -1491,6 +1487,7 @@ class RenderHomericParagraph extends RenderBox
     }
 
     if (!inkLayer) {
+      context.canvas.drawParagraph(paragraph, offset);
       paintChildren();
       if (geometry != null) {
         paintLayerBand(context.canvas, offset, geometry, _overlayLayers,
@@ -1498,24 +1495,37 @@ class RenderHomericParagraph extends RenderBox
       }
       return;
     }
-    for (var child = firstChild; child != null; child = childAfter(child)) {
-      if (child.needsCompositing) composited = true;
-    }
-    paintChildren(compositing: false);
+    final bounds = (offset & size).inflate(math.max(size.height, 48.0));
+    final washes = _overlayLayers.where(_isInkOnly).toList();
     final ordinary = _overlayLayers.where((l) => !_isInkOnly(l)).toList();
-    // Underlines and marks inside the layer too, so they dim with their
-    // words; the ink-only washes last, over everything drawn.
-    if (!composited) {
-      paintLayerBand(
-          context.canvas, offset, geometry, ordinary, PaintBand.overlay);
-    }
-    paintLayerBand(context.canvas, offset, geometry,
-        _overlayLayers.where(_isInkOnly).toList(), PaintBand.overlay);
+    context.canvas
+      ..saveLayer(bounds, Paint())
+      ..drawParagraph(paragraph, offset);
+    paintChildren(compositing: false);
+    paintLayerBand(context.canvas, offset, geometry, washes, PaintBand.overlay);
     context.canvas.restore();
-    if (composited) {
-      paintChildren(compositing: true);
+    paintChildren(compositing: true);
+    if (ordinary.isNotEmpty) {
+      context.canvas.saveLayer(bounds, Paint());
       paintLayerBand(
           context.canvas, offset, geometry, ordinary, PaintBand.overlay);
+      paintLayerBand(
+        context.canvas,
+        offset,
+        geometry,
+        [
+          for (final wash in washes)
+            PaintLayer(
+              range: wash.range,
+              band: wash.band,
+              painter: wash.painter,
+              spec: (wash.spec! as SolidWashSpec)
+                  .withReach(kInkWashUnderReach),
+            ),
+        ],
+        PaintBand.overlay,
+      );
+      context.canvas.restore();
     }
   }
 

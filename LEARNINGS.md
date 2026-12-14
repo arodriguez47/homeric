@@ -1714,14 +1714,16 @@ line.
 **Fix:** `SolidWashSpec(color, inkOnly: true)`. The paragraph opens a
 `saveLayer` around its glyphs and composites the wash onto them with
 `BlendMode.srcATop`, so it changes only pixels the letters already
-painted. The wash reaches `kInkWashUnderReach` (4px) under its fragment
-so an underline drawn just below the words fades with them.
+painted.
 
-**Paint order inside the layer:** glyphs, slot children that paint into
-the canvas, ordinary overlays, then the ink-only washes. A slot child
-that composites its own layer (a `RepaintBoundary`) can't join the
-glyph layer: it paints after `restore`, undimmed, and the ordinary
-overlays paint after it, so the overlay band still sits on top. Decide
-per child (`child.needsCompositing`), never from the paragraph's own
+**Paint order:** layer one holds the glyphs, the slot children that
+paint into the canvas, and the wash over the line's own box. A slot
+child that composites its own layer (a `RepaintBoundary`) can't join
+it, so it paints after `restore`, undimmed. Decide that per child
+(`child.needsCompositing`), never from the paragraph's own
 `needsCompositing`, or one boundary pulls every sibling out of the
-layer.
+layer. The ordinary overlays (underlines, marks) then go into a second
+layer above every child. There the same wash reaches
+`kInkWashUnderReach` (4px) under the words, so an underline drawn just
+below them fades too. Don't extend the wash in the glyph layer: lines
+can touch, and the reach would dim the top of the next line's letters.

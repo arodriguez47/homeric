@@ -40,20 +40,46 @@ permissions:
   statuses: write
 
 jobs:
+  # GitHub can leave workflow_run.pull_requests empty (fork heads). Find the
+  # PR from GitHub's records first, so every run for one PR shares one
+  # concurrency group whatever triggered it.
+  resolve:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      !github.event.workflow_run.pull_requests[0].number
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The open PR into main whose head is still the relay's commit.
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq \
+            "[.[] | select(.state == \"open\" and .base.ref == \"main\" and .head.sha == \"$HEAD_SHA\")][0].number // empty")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: resolve
     # Comments from anyone but the Codex connector, drafts and PRs aimed
     # elsewhere skip the job, so they spend no runner and cancel nothing.
     if: >-
+      !cancelled() && (
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
         github.event.comment.user.id == 199175422) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number)))
     # One run per PR: a newer event cancels a stale run.
     concurrency:
-      # GitHub can leave workflow_run.pull_requests empty (fork heads); those
-      # runs group by head commit and look the PR up below.
-      group: codex-cloud-review-${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+      group: codex-cloud-review-${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -62,11 +88,9 @@ jobs:
       - name: Verify the connector summary and unresolved threads
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number }}
           # Empty for automatic runs: they verify whatever the head is now.
           EXPECTED_SHA: ${{ inputs.sha }}
-          # Set only for relay runs, to find the PR when GitHub names none.
-          RELAY_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         shell: python
         run: |
           import datetime
@@ -87,18 +111,6 @@ jobs:
           CONTEXT = "Codex / cloud review"
           repo = os.environ["GITHUB_REPOSITORY"]
           number = os.environ["PR_NUMBER"]
-          relay_sha = os.environ.get("RELAY_HEAD_SHA", "").strip().lower()
-          if not number and re.fullmatch(r"[0-9a-f]{40}", relay_sha):
-              # The relay ran on this head but GitHub named no PR: find the open
-              # PR into main whose head it still is, from GitHub's own records.
-              found = json.loads(subprocess.check_output(
-                  ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/commits/{relay_sha}/pulls"]))
-              found = [pr for pr in found if pr["state"] == "open"
-                       and pr["base"]["ref"] == "main" and pr["head"]["sha"] == relay_sha]
-              if not found:
-                  print("Nothing to verify: no open PR into main has this head")
-                  sys.exit(0)
-              number = str(found[0]["number"])
           if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
               sys.exit("Invalid PR number")
           sha = os.environ["EXPECTED_SHA"].strip().lower()

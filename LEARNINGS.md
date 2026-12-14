@@ -1723,7 +1723,8 @@ it, so it paints after `restore`, undimmed. Decide that per child
 (`child.needsCompositing`), never from the paragraph's own
 `needsCompositing`, or one boundary pulls every sibling out of the
 layer. The ordinary overlays (underlines, marks) then go into a second
-layer above every child. There the same wash reaches
-`kInkWashUnderReach` (4px) under the words, so an underline drawn just
-below them fades too. Don't extend the wash in the glyph layer: lines
-can touch, and the reach would dim the top of the next line's letters.
+layer above every child, and the same wash fades them over the same
+rects. Keep the wash to the line's own box in both layers: lines can
+touch, and any reach below it (say, to catch an underline drawn under
+the words) dims the next line's letters or marks too. An underline
+below a dimmed line keeps its ink, as it did under the old flat wash.

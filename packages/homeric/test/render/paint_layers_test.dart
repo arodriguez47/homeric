@@ -342,8 +342,8 @@ void main() {
     });
 
     testWidgets(
-        'on the glyphs the wash keeps to its line; it reaches under the '
-        'words only for the marks, in their own layer', (tester) async {
+        'both passes of the wash keep to the line\'s own box, so a dimmed '
+        'line never touches the next line\'s glyphs or marks', (tester) async {
       final source = sourceOf('ab');
       final range = DocRange(DocOffset.zero, const DocOffset(2));
       await tester.pumpWidget(harness(HomericParagraph(
@@ -365,76 +365,16 @@ void main() {
       )));
       final fragment =
           ParagraphGeometry(renderOf(tester)).rectsForRange(range).value.single;
-      const underline = UnderlineSpec(Color(0xFF00FF00));
-      expect(kInkWashUnderReach,
-          greaterThanOrEqualTo(underline.gap + underline.thickness));
       expect(
         renderOf(tester),
         paints
           ..paragraph()
-          // Over the glyphs: the line's own box, never into the next line.
           ..rect(rect: fragment.toRect())
           ..restore()
           ..line(color: const Color(0xFF00FF00))
-          // Over the marks: down to the underline.
-          ..rect(
-            rect: Rect.fromLTRB(fragment.left, fragment.top, fragment.right,
-                fragment.bottom + kInkWashUnderReach),
-          )
+          ..rect(rect: fragment.toRect())
           ..restore(),
       );
-    });
-
-    testWidgets('both passes of a line-fit wash cover the same shape',
-        (tester) async {
-      // Two lines; the wash runs from the first into the shorter second,
-      // so a line fit differs from the ink fit on the first line.
-      const text = 'aaaa bbbb cccc dddd eeee';
-      final range = DocRange(const DocOffset(10), const DocOffset(19));
-      await tester.pumpWidget(harness(HomericParagraph(
-        source: sourceOf(text),
-        paintLayers: [
-          PaintLayer(
-            range: range,
-            band: PaintBand.overlay,
-            painter: solidWashPainter,
-            fit: PaintLayerFit.line,
-            spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
-          ),
-          PaintLayer(
-            range: range,
-            band: PaintBand.overlay,
-            painter: underlinePainter,
-            spec: const UnderlineSpec(Color(0xFF00FF00)),
-          ),
-        ],
-      )));
-      final washes = <Rect>[];
-      expect(
-        renderOf(tester),
-        paints
-          ..everything((method, args) {
-            if (method == #drawRect &&
-                (args[1] as Paint).blendMode == BlendMode.srcATop) {
-              washes.add(args[0] as Rect);
-            }
-            return true;
-          }),
-      );
-      final lines = ParagraphGeometry(renderOf(tester))
-          .rectsForRange(range)
-          .value
-          .map((box) => box.toRect())
-          .toList();
-      expect(washes, hasLength(lines.length * 2));
-      for (var i = 0; i < lines.length; i++) {
-        final glyphPass = washes[i];
-        final markPass = washes[lines.length + i];
-        expect(glyphPass, lines[i]);
-        expect(markPass.left, glyphPass.left);
-        expect(markPass.right, glyphPass.right);
-        expect(markPass.top, glyphPass.top);
-      }
     });
 
     testWidgets('a dimmed line with no marks opens no second layer',

@@ -1468,9 +1468,9 @@ class RenderHomericParagraph extends RenderBox
     // it never covers the ground between letters. A child that composites
     // a layer of its own paints after it, undimmed, rather than split the
     // layer. The ordinary overlays (underlines, marks) come last, above
-    // every child, in a second layer that the wash fades too: there it
-    // reaches under the words to a mark drawn below them, and touches no
-    // glyph of the next line, which lives in the first layer.
+    // every child, in a second layer that the wash fades too, over the
+    // same rects (a mark drawn below its line's box, such as an underline,
+    // stays as it is: reaching for it would touch the next line).
     final inkLayer = geometry != null && needsInkLayer(_overlayLayers);
     void paintChildren({bool? compositing}) {
       // Children paint after the glyphs, at their placeholder boxes; a
@@ -1510,22 +1510,7 @@ class RenderHomericParagraph extends RenderBox
       paintLayerBand(
           context.canvas, offset, geometry, ordinary, PaintBand.overlay);
       paintLayerBand(
-        context.canvas,
-        offset,
-        geometry,
-        [
-          for (final wash in washes)
-            PaintLayer(
-              range: wash.range,
-              band: wash.band,
-              painter: wash.painter,
-              fit: wash.fit,
-              spec: (wash.spec! as SolidWashSpec)
-                  .withReach(kInkWashUnderReach),
-            ),
-        ],
-        PaintBand.overlay,
-      );
+          context.canvas, offset, geometry, washes, PaintBand.overlay);
       context.canvas.restore();
     }
   }

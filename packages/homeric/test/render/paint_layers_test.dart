@@ -284,11 +284,15 @@ void main() {
     });
 
     testWidgets(
-        'with a composited slot child, ordinary overlays still paint after '
-        'it, above the slot', (tester) async {
+        'a composited slot paints after the glyph layer with the ordinary '
+        'overlays above it; a plain sibling slot stays in the layer and '
+        'dims', (tester) async {
       final source = sourceOf(
         'ab',
-        decorations: [Decoration.widget('b', 1, spec: 'chip')],
+        decorations: [
+          Decoration.widget('b', 1, spec: 'plain'),
+          Decoration.widget('b', 2, spec: 'boxed'),
+        ],
       );
       final fullRange = DocRange(DocOffset.zero, const DocOffset(2));
       final underline = PaintLayer(
@@ -303,27 +307,62 @@ void main() {
         painter: solidWashPainter,
         spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
       );
+      const plainColor = Color(0xFF0000FF);
+      const boxedColor = Color(0xFFFF0000);
       await tester.pumpWidget(harness(HomericParagraph(
         source: source,
         paintLayers: [dim, underline],
-        slotBuilder: (_) => const RepaintBoundary(
-          child: SizedBox(width: 12, height: 12),
-        ),
+        slotBuilder: (slot) => slot.spec == 'boxed'
+            ? const RepaintBoundary(
+                child: ColoredBox(
+                    color: boxedColor, child: SizedBox(width: 12, height: 12)),
+              )
+            : const ColoredBox(
+                color: plainColor, child: SizedBox(width: 12, height: 12)),
       )));
-      // The glyph layer closes with its wash; the slot composites after
-      // it, and the underline comes after that, still on top.
+      bool isWash(Symbol method, List<dynamic> args) =>
+          method == #drawRect &&
+          (args[1] as Paint).blendMode == BlendMode.srcATop;
       expect(
         renderOf(tester),
         paints
           ..something((method, args) => method == #saveLayer)
           ..paragraph()
-          ..something((method, args) {
-            if (method != #drawRect) return false;
-            final paint = args[1] as Paint;
-            return paint.blendMode == BlendMode.srcATop;
-          })
+          ..rect(color: plainColor)
+          ..something(isWash)
           ..restore()
+          ..rect(color: boxedColor)
           ..line(color: const Color(0xFF00FF00)),
+      );
+    });
+
+    testWidgets('an ink-only wash reaches under its words, where an '
+        'underline is drawn', (tester) async {
+      final source = sourceOf('ab');
+      final range = DocRange(DocOffset.zero, const DocOffset(2));
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: source,
+        paintLayers: [
+          PaintLayer(
+            range: range,
+            band: PaintBand.overlay,
+            painter: solidWashPainter,
+            spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+          ),
+        ],
+      )));
+      final fragment =
+          ParagraphGeometry(renderOf(tester)).rectsForRange(range).value.single;
+      const underline = UnderlineSpec(Color(0xFF00FF00));
+      expect(kInkWashUnderReach,
+          greaterThanOrEqualTo(underline.gap + underline.thickness));
+      expect(
+        renderOf(tester),
+        paints
+          ..rect(
+            rect: Rect.fromLTRB(fragment.left, fragment.top, fragment.right,
+                fragment.bottom + kInkWashUnderReach),
+          ),
       );
     });
 

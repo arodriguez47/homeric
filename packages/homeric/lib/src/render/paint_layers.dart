@@ -264,6 +264,10 @@ final class SolidWashSpec {
       'SolidWashSpec($color${inkOnly ? ', inkOnly' : ''})';
 }
 
+/// How far below its fragment an [SolidWashSpec.inkOnly] wash reaches:
+/// room for a reference underline's gap and stroke (and a heavier one).
+const double kInkWashUnderReach = 4.0;
+
 /// Whether any of [layers] is an [SolidWashSpec.inkOnly] wash: the
 /// paragraph then draws its glyphs into a layer of their own, so the wash
 /// composites onto them alone.
@@ -276,10 +280,18 @@ bool needsInkLayer(Iterable<PaintLayer> layers) => layers.any(
 /// the background-wash case (focus dim, mention highlight, annotation
 /// wash all fit this shape; only the color, possibly animated frame to
 /// frame, differs). [spec] must be a [SolidWashSpec].
+///
+/// An [SolidWashSpec.inkOnly] wash reaches [kInkWashUnderReach] below the
+/// fragment, so a mark drawn just under its words (an [underlinePainter]
+/// line) fades with them; being composited onto ink alone, the reach
+/// touches nothing else.
 void solidWashPainter(Canvas canvas, Rect rect, Object? spec) {
   final wash = spec! as SolidWashSpec;
   canvas.drawRect(
-    rect,
+    wash.inkOnly
+        ? Rect.fromLTRB(
+            rect.left, rect.top, rect.right, rect.bottom + kInkWashUnderReach)
+        : rect,
     Paint()
       ..color = wash.color
       ..blendMode = wash.inkOnly ? BlendMode.srcATop : BlendMode.srcOver,

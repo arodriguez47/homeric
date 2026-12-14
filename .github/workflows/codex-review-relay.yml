@@ -1,0 +1,19 @@
+name: Codex review relay
+
+# Review events run the PR branch's copy of a workflow, so
+# this relay holds no permissions and does nothing but finish. Its completion
+# starts "Verify Codex cloud review" from main through workflow_run, which
+# reads the PR from GitHub and sets the "Codex / cloud review" status.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  relay:
+    if: github.event.pull_request.base.ref == 'main' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Review activity on PR ${{ github.event.pull_request.number }}"

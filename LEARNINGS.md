@@ -1703,3 +1703,28 @@ break. Hosts apply it only while the caret is outside the block.
 **Also:** a `TextPainter` that is reused can answer `getLineBoundary`
 with the line boxes of its previous text. Build a fresh painter whenever
 the text changes between measurements.
+
+## Claude — 2026-12-14 — A wash that fades words must land on ink, not on the paper
+
+**Symptom:** focus dimming painted a flat wash of the page colour over
+each dimmed line's rects. On a page that isn't one flat colour (paper
+grain, a gradient) the wash shows as a faint box behind every dimmed
+line.
+
+**Fix:** `SolidWashSpec(color, inkOnly: true)`. The paragraph opens a
+`saveLayer` around its glyphs and composites the wash onto them with
+`BlendMode.srcATop`, so it changes only pixels the letters already
+painted.
+
+**Paint order:** layer one holds the glyphs, the slot children that
+paint into the canvas, and the wash over the line's own box. A slot
+child that composites its own layer (a `RepaintBoundary`) can't join
+it, so it paints after `restore`, undimmed. Decide that per child
+(`child.needsCompositing`), never from the paragraph's own
+`needsCompositing`, or one boundary pulls every sibling out of the
+layer. The ordinary overlays (underlines, marks) then go into a second
+layer above every child, and the same wash fades them over the same
+rects. Keep the wash to the line's own box in both layers: lines can
+touch, and any reach below it (say, to catch an underline drawn under
+the words) dims the next line's letters or marks too. An underline
+below a dimmed line keeps its ink, as it did under the old flat wash.

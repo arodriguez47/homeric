@@ -98,6 +98,7 @@
 ///   publishing a change signal an overlay consumes.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -1461,21 +1462,60 @@ class RenderHomericParagraph extends RenderBox
       paintLayerBand(context.canvas, offset, geometry, _underlayLayers,
           PaintBand.underlay);
     }
-    context.canvas.drawParagraph(paragraph, offset);
-    // Children paint after the glyphs, at their placeholder boxes; a
-    // null offset means no box this layout — skipped.
-    for (var child = firstChild; child != null; child = childAfter(child)) {
-      final parentData = child.parentData! as HomericSlotParentData;
-      final childOffset = parentData.offset;
-      if (childOffset != null) {
+    // An ink-only wash (focus dimming) composites onto the glyphs alone:
+    // the glyphs, and the slot children that paint into this canvas, go
+    // into a layer of their own and the wash lands on what they drew, so
+    // it never covers the ground between letters. A child that composites
+    // a layer of its own paints after it, undimmed, rather than split the
+    // layer. The ordinary overlays (underlines, marks) come last, above
+    // every child, in a second layer that the wash fades too, over the
+    // same rects (a mark drawn below its line's box, such as an underline,
+    // stays as it is: reaching for it would touch the next line).
+    final inkLayer = geometry != null && needsInkLayer(_overlayLayers);
+    void paintChildren({bool? compositing}) {
+      // Children paint after the glyphs, at their placeholder boxes; a
+      // null offset means no box this layout — skipped.
+      for (var child = firstChild; child != null; child = childAfter(child)) {
+        final parentData = child.parentData! as HomericSlotParentData;
+        final childOffset = parentData.offset;
+        if (childOffset == null) continue;
+        if (compositing != null && child.needsCompositing != compositing) {
+          continue;
+        }
         context.paintChild(child, offset + childOffset);
       }
     }
-    if (geometry != null) {
+
+    if (!inkLayer) {
+      context.canvas.drawParagraph(paragraph, offset);
+      paintChildren();
+      if (geometry != null) {
+        paintLayerBand(context.canvas, offset, geometry, _overlayLayers,
+            PaintBand.overlay);
+      }
+      return;
+    }
+    final bounds = (offset & size).inflate(math.max(size.height, 48.0));
+    final washes = _overlayLayers.where(_isInkOnly).toList();
+    final ordinary = _overlayLayers.where((l) => !_isInkOnly(l)).toList();
+    context.canvas
+      ..saveLayer(bounds, Paint())
+      ..drawParagraph(paragraph, offset);
+    paintChildren(compositing: false);
+    paintLayerBand(context.canvas, offset, geometry, washes, PaintBand.overlay);
+    context.canvas.restore();
+    paintChildren(compositing: true);
+    if (ordinary.isNotEmpty) {
+      context.canvas.saveLayer(bounds, Paint());
       paintLayerBand(
-          context.canvas, offset, geometry, _overlayLayers, PaintBand.overlay);
+          context.canvas, offset, geometry, ordinary, PaintBand.overlay);
+      paintLayerBand(
+          context.canvas, offset, geometry, washes, PaintBand.overlay);
+      context.canvas.restore();
     }
   }
+
+  static bool _isInkOnly(PaintLayer layer) => needsInkLayer([layer]);
 
   @override
   bool hitTestSelf(Offset position) => true;

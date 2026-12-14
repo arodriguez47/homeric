@@ -330,7 +330,7 @@ final class HomericFocusDimController extends ChangeNotifier {
             ),
             band: PaintBand.overlay,
             painter: solidWashPainter,
-            spec: SolidWashSpec(color),
+            spec: SolidWashSpec(color, inkOnly: true),
           ),
     ];
   }

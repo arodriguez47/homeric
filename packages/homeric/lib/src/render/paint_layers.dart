@@ -232,23 +232,45 @@ bool _touch(TextBox a, TextBox b) =>
 @immutable
 final class SolidWashSpec {
   /// Creates a wash spec painting solid [color].
-  const SolidWashSpec(this.color);
+  const SolidWashSpec(this.color, {this.inkOnly = false});
 
   /// The fill color. Callers that animate a dim amount fold it into this
   /// color (e.g. `baseColor.withOpacity(amount)`) — the spec itself is
   /// just the color to paint this frame.
   final Color color;
 
+  /// Whether the wash lands on the glyphs alone, leaving the ground
+  /// between and around them untouched.
+  ///
+  /// A wash in an overlay band that fades words toward the page colour
+  /// (focus dimming) needs this: drawn as a plain fill it also covers the
+  /// ground around the letters, and on a page that isn't one flat colour
+  /// (paper grain, a gradient) that fill shows as a box behind each line.
+  /// The paragraph draws its glyphs into their own layer and the wash is
+  /// composited onto them ([BlendMode.srcATop]).
+  final bool inkOnly;
+
   @override
   bool operator ==(Object other) =>
-      other is SolidWashSpec && other.color == color;
+      other is SolidWashSpec &&
+      other.color == color &&
+      other.inkOnly == inkOnly;
 
   @override
-  int get hashCode => color.hashCode;
+  int get hashCode => Object.hash(color, inkOnly);
 
   @override
-  String toString() => 'SolidWashSpec($color)';
+  String toString() =>
+      'SolidWashSpec($color${inkOnly ? ', inkOnly' : ''})';
 }
+
+/// Whether any of [layers] is an [SolidWashSpec.inkOnly] wash: the
+/// paragraph then draws its glyphs into a layer of their own, so the wash
+/// composites onto them alone.
+bool needsInkLayer(Iterable<PaintLayer> layers) => layers.any(
+      (layer) => layer.spec is SolidWashSpec &&
+          (layer.spec! as SolidWashSpec).inkOnly,
+    );
 
 /// A reference [LayerPainter]: fills [rect] with [SolidWashSpec.color] —
 /// the background-wash case (focus dim, mention highlight, annotation
@@ -256,7 +278,12 @@ final class SolidWashSpec {
 /// frame, differs). [spec] must be a [SolidWashSpec].
 void solidWashPainter(Canvas canvas, Rect rect, Object? spec) {
   final wash = spec! as SolidWashSpec;
-  canvas.drawRect(rect, Paint()..color = wash.color);
+  canvas.drawRect(
+    rect,
+    Paint()
+      ..color = wash.color
+      ..blendMode = wash.inkOnly ? BlendMode.srcATop : BlendMode.srcOver,
+  );
 }
 
 /// Reference spec for [underlinePainter]: a line of [color], [thickness]

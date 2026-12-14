@@ -245,6 +245,168 @@ void main() {
       );
     });
 
+    testWidgets(
+        'an ink-only wash lands on the glyphs in their own layer, never on '
+        'the ground around them', (tester) async {
+      final source = sourceOf('ab');
+      final fullRange = DocRange(DocOffset.zero, const DocOffset(2));
+      final underline = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: underlinePainter,
+        spec: const UnderlineSpec(Color(0xFF00FF00)),
+      );
+      final dim = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+      );
+
+      await tester.pumpWidget(harness(
+          HomericParagraph(source: source, paintLayers: [dim, underline])));
+
+      // The glyphs and the wash composited onto them (srcATop) in one
+      // layer; the marks, faded by the same wash, in a second one above.
+      bool isWash(Symbol method, List<dynamic> args) =>
+          method == #drawRect &&
+          (args[1] as Paint).blendMode == BlendMode.srcATop;
+      expect(
+        renderOf(tester),
+        paints
+          ..something((method, args) => method == #saveLayer)
+          ..paragraph()
+          ..something(isWash)
+          ..restore()
+          ..something((method, args) => method == #saveLayer)
+          ..line(color: const Color(0xFF00FF00))
+          ..something(isWash)
+          ..restore(),
+      );
+    });
+
+    testWidgets(
+        'a composited slot paints after the glyph layer with the ordinary '
+        'overlays above it; a plain sibling slot stays in the layer and '
+        'dims', (tester) async {
+      final source = sourceOf(
+        'ab',
+        decorations: [
+          Decoration.widget('b', 1, spec: 'plain'),
+          Decoration.widget('b', 2, spec: 'boxed'),
+        ],
+      );
+      final fullRange = DocRange(DocOffset.zero, const DocOffset(2));
+      final underline = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: underlinePainter,
+        spec: const UnderlineSpec(Color(0xFF00FF00)),
+      );
+      final dim = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+      );
+      const plainColor = Color(0xFF0000FF);
+      const boxedColor = Color(0xFFFF0000);
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: source,
+        paintLayers: [dim, underline],
+        slotBuilder: (slot) => slot.spec == 'boxed'
+            ? const RepaintBoundary(
+                child: ColoredBox(
+                    color: boxedColor, child: SizedBox(width: 12, height: 12)),
+              )
+            : const ColoredBox(
+                color: plainColor, child: SizedBox(width: 12, height: 12)),
+      )));
+      bool isWash(Symbol method, List<dynamic> args) =>
+          method == #drawRect &&
+          (args[1] as Paint).blendMode == BlendMode.srcATop;
+      expect(
+        renderOf(tester),
+        paints
+          ..something((method, args) => method == #saveLayer)
+          ..paragraph()
+          ..rect(color: plainColor)
+          ..something(isWash)
+          ..restore()
+          ..rect(color: boxedColor)
+          ..something((method, args) => method == #saveLayer)
+          ..line(color: const Color(0xFF00FF00))
+          ..something(isWash)
+          ..restore(),
+      );
+    });
+
+    testWidgets(
+        'both passes of the wash keep to the line\'s own box, so a dimmed '
+        'line never touches the next line\'s glyphs or marks', (tester) async {
+      final source = sourceOf('ab');
+      final range = DocRange(DocOffset.zero, const DocOffset(2));
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: source,
+        paintLayers: [
+          PaintLayer(
+            range: range,
+            band: PaintBand.overlay,
+            painter: solidWashPainter,
+            spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+          ),
+          PaintLayer(
+            range: range,
+            band: PaintBand.overlay,
+            painter: underlinePainter,
+            spec: const UnderlineSpec(Color(0xFF00FF00)),
+          ),
+        ],
+      )));
+      final fragment =
+          ParagraphGeometry(renderOf(tester)).rectsForRange(range).value.single;
+      expect(
+        renderOf(tester),
+        paints
+          ..paragraph()
+          ..rect(rect: fragment.toRect())
+          ..restore()
+          ..line(color: const Color(0xFF00FF00))
+          ..rect(rect: fragment.toRect())
+          ..restore(),
+      );
+    });
+
+    testWidgets('a dimmed line with no marks opens no second layer',
+        (tester) async {
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: sourceOf('ab'),
+        paintLayers: [
+          PaintLayer(
+            range: DocRange(DocOffset.zero, const DocOffset(2)),
+            band: PaintBand.overlay,
+            painter: solidWashPainter,
+            spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+          ),
+        ],
+      )));
+      expect(renderOf(tester), paintsExactlyCountTimes(#saveLayer, 1));
+    });
+
+    testWidgets('a plain wash stays a plain fill with no layer',
+        (tester) async {
+      final source = sourceOf('ab');
+      final wash = PaintLayer(
+        range: DocRange(DocOffset.zero, const DocOffset(2)),
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF)),
+      );
+      await tester.pumpWidget(
+          harness(HomericParagraph(source: source, paintLayers: [wash])));
+      expect(renderOf(tester), paintsExactlyCountTimes(#saveLayer, 0));
+    });
+
     testWidgets('golden: decorated paragraph (underlay wash + overlay line)',
         (tester) async {
       final source = sourceOf('hello homeric',

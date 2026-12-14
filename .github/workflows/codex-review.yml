@@ -1,9 +1,27 @@
 name: Verify Codex cloud review
-run-name: Verify Codex cloud review for PR ${{ inputs.pr }}
+run-name: Verify Codex cloud review for PR ${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
 
-# Dispatch only, by repo policy: no pull_request, push or schedule triggers.
-# A success is a snapshot. Dispatch a fresh run immediately before merging.
+# Runs by itself on Linux in seconds, plus by hand. Every trigger below runs
+# this file as it is on main (pull_request_target, issue_comment, workflow_run
+# and workflow_dispatch all do), never a PR's copy, and nothing checks out or
+# runs PR code: the job reads GitHub metadata with the default token and writes
+# one commit status. Review events run a PR's copy of a workflow, so they reach
+# this one through the permissionless relay in codex-review-relay.yml and
+# workflow_run. Actions has no event for a resolved review thread: Codex's
+# summary update after a push usually lands after the threads are resolved, and
+# when threads are resolved later, dispatch this once by hand.
 on:
+  # A new head, a reopen, ready for review or a retarget: verify the new head.
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    branches: [main]
+  # Codex writes and updates its review summary as a PR comment.
+  issue_comment:
+    types: [created, edited]
+  # A review was submitted or dismissed (through the relay).
+  workflow_run:
+    workflows: [Codex review relay]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -21,13 +39,48 @@ permissions:
   issues: read
   statuses: write
 
-concurrency:
-  group: codex-cloud-review-${{ inputs.pr }}
-  cancel-in-progress: false
-
 jobs:
+  # GitHub can leave workflow_run.pull_requests empty (fork heads). Find the
+  # PR from GitHub's records first, so every run for one PR shares one
+  # concurrency group whatever triggered it.
+  resolve:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      !github.event.workflow_run.pull_requests[0].number
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The open PR into main whose head is still the relay's commit.
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" --jq \
+            "[.[] | select(.state == \"open\" and .base.ref == \"main\" and .head.sha == \"$HEAD_SHA\")][0].number // empty")
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
   verify:
-    if: github.ref == 'refs/heads/main'
+    needs: resolve
+    # Comments from anyone but the Codex connector, drafts and PRs aimed
+    # elsewhere skip the job, so they spend no runner and cancel nothing.
+    if: >-
+      !cancelled() && (
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.comment.user.id == 199175422) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number)))
+    # One run per PR: a newer event cancels a stale run.
+    concurrency:
+      group: codex-cloud-review-${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,7 +88,8 @@ jobs:
       - name: Verify the connector summary and unresolved threads
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr }}
+          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || needs.resolve.outputs.number }}
+          # Empty for automatic runs: they verify whatever the head is now.
           EXPECTED_SHA: ${{ inputs.sha }}
         shell: python
         run: |
@@ -46,14 +100,13 @@ jobs:
           import subprocess
           import sys
 
-          # Manual policy: this check never runs on its own and cannot notice later
-          # review changes, so a success only describes the moment it ran. Dispatch
-          # it again immediately before every merge, after each push and after any
-          # review thread opens, reopens or resolves. Every run first marks the
-          # commit pending, so a run that errors or times out never leaves an
-          # earlier success standing. A commit status is not tied to one PR: the
-          # description names the PR it verified, and a merge must confirm that it
-          # names the PR being merged and was written by that merge's own dispatch.
+          # A success describes the moment it ran. Automatic runs follow every
+          # push, Codex summary update and review, and a manual
+          # dispatch checks an exact SHA before a merge. Every run first marks the
+          # head pending, so a run that errors, times out or is cancelled never
+          # leaves an earlier success standing. A commit status is not tied to one
+          # PR: the description names the PR it verified, and a run refuses a head
+          # that another open PR shares.
 
           CONTEXT = "Codex / cloud review"
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -61,7 +114,8 @@ jobs:
           if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
               sys.exit("Invalid PR number")
           sha = os.environ["EXPECTED_SHA"].strip().lower()
-          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+          automatic = not sha
+          if not automatic and not re.fullmatch(r"[0-9a-f]{40}", sha):
               sys.exit("Invalid head SHA: pass the full 40-character commit")
           owner, name = repo.split("/")
           url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
@@ -154,8 +208,18 @@ jobs:
                               return False
               return bool(pages)
 
+          if automatic:
+              # Verify the head as it is now. A closed, draft or retargeted PR
+              # has nothing to verify; its next ready event runs again.
+              try:
+                  sha = current()
+              except SystemExit as error:
+                  print(f"Nothing to verify: {error.code}")
+                  sys.exit(0)
+
           # Withdraw any earlier result on the expected commit before any lookup.
           status(sha, "pending", f"Verifying PR #{number}")
+          waiting = False
           try:
               others = shared(sha)
               if current() != sha:
@@ -164,10 +228,12 @@ jobs:
                   reason = ("Head commit is shared with PR " +
                             ", ".join(f"#{n}" for n in others) + "; push a distinct commit")
               elif not reviewed(sha):
+                  waiting = True
                   reason = ("Waiting for a completed Codex review with no open findings "
                             "on this commit and base")
               elif not resolved():
-                  reason = "Resolve outstanding review threads and run verification again"
+                  waiting = True
+                  reason = "Waiting for outstanding review threads to be resolved"
               elif current() != sha:
                   reason = "Head changed during verification. Run again on the new commit."
               elif shared(sha):
@@ -178,8 +244,13 @@ jobs:
               reason = str(error.code) or "Verification stopped"
           except Exception as error:  # API errors, bad data: fail closed
               reason = f"Verification error: {type(error).__name__}"
-          status(sha, "failure" if reason else "success",
-                 reason or f"Codex reviewed PR #{number} at this commit; re-run before merging")
-          if reason:
+          # Waiting on Codex or on open threads stays pending, not failed: the
+          # next push, summary update or review runs this again by itself.
+          state = "success" if not reason else ("pending" if waiting else "failure")
+          status(sha, state, reason or f"Codex reviewed PR #{number} at this commit")
+          if reason and not (automatic and waiting):
               sys.exit(reason)
+          if reason:
+              print(f"Pending: {reason}")
+              sys.exit(0)
           print(f"Verified Codex review of {repo} PR #{number} at {sha}")

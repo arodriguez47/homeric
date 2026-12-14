@@ -283,6 +283,50 @@ void main() {
       );
     });
 
+    testWidgets(
+        'with a composited slot child, ordinary overlays still paint after '
+        'it, above the slot', (tester) async {
+      final source = sourceOf(
+        'ab',
+        decorations: [Decoration.widget('b', 1, spec: 'chip')],
+      );
+      final fullRange = DocRange(DocOffset.zero, const DocOffset(2));
+      final underline = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: underlinePainter,
+        spec: const UnderlineSpec(Color(0xFF00FF00)),
+      );
+      final dim = PaintLayer(
+        range: fullRange,
+        band: PaintBand.overlay,
+        painter: solidWashPainter,
+        spec: const SolidWashSpec(Color(0x80FFFFFF), inkOnly: true),
+      );
+      await tester.pumpWidget(harness(HomericParagraph(
+        source: source,
+        paintLayers: [dim, underline],
+        slotBuilder: (_) => const RepaintBoundary(
+          child: SizedBox(width: 12, height: 12),
+        ),
+      )));
+      // The glyph layer closes with its wash; the slot composites after
+      // it, and the underline comes after that, still on top.
+      expect(
+        renderOf(tester),
+        paints
+          ..something((method, args) => method == #saveLayer)
+          ..paragraph()
+          ..something((method, args) {
+            if (method != #drawRect) return false;
+            final paint = args[1] as Paint;
+            return paint.blendMode == BlendMode.srcATop;
+          })
+          ..restore()
+          ..line(color: const Color(0xFF00FF00)),
+      );
+    });
+
     testWidgets('a plain wash stays a plain fill with no layer',
         (tester) async {
       final source = sourceOf('ab');

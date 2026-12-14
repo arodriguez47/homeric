@@ -1488,15 +1488,24 @@ class RenderHomericParagraph extends RenderBox
 
     if (!inkLayer || childrenInLayer) paintChildren();
     if (inkLayer) {
+      final ordinary = _overlayLayers.where((l) => !_isInkOnly(l)).toList();
       // Underlines and marks inside the layer too, so they dim with
       // their words; the ink-only washes last, over everything drawn.
-      paintLayerBand(context.canvas, offset, geometry,
-          _overlayLayers.where((l) => !_isInkOnly(l)).toList(),
-          PaintBand.overlay);
+      if (childrenInLayer) {
+        paintLayerBand(
+            context.canvas, offset, geometry, ordinary, PaintBand.overlay);
+      }
       paintLayerBand(context.canvas, offset, geometry,
           _overlayLayers.where(_isInkOnly).toList(), PaintBand.overlay);
       context.canvas.restore();
-      if (!childrenInLayer) paintChildren();
+      if (!childrenInLayer) {
+        // A composited child paints after the layer; the ordinary
+        // overlays keep their place above it, as the overlay band
+        // promises (undimmed here, like the child).
+        paintChildren();
+        paintLayerBand(
+            context.canvas, offset, geometry, ordinary, PaintBand.overlay);
+      }
     } else if (geometry != null) {
       paintLayerBand(
           context.canvas, offset, geometry, _overlayLayers, PaintBand.overlay);

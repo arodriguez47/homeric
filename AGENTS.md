@@ -14,6 +14,10 @@ Homeric: a Flutter text-editing package built from fundamentals — own document
 - **Writing features are plugins:** typing rules and other writing behaviour an app can switch on (smart punctuation, and next the syntax both apps share) live in `packages/homeric/lib/src/writing/` as `HomericWritingFeature`s, exposed only through `package:homeric/writing.dart` and built only on public controller seams. A host-free feature joins `HomericWritingKit.standardFeatures`, so apps on the standard kit get it by bumping Homeric. The core never imports `writing` (same guard). Before building a writing rule inside an app, build it here.
 - **Structural sharing, no deep copies:** history retention and 100k-word memory behavior depend on it; reference-identity tests guard it.
 
+## Design
+
+[`DESIGN.md`](DESIGN.md) says what Homeric decides about how words look (marks, washes, dimming, hyphens, list lines) and what each app passes in. Colours, sizes, fonts and the UI around the words belong to each app's own DESIGN.md, never to defaults here.
+
 ## Compounding rule (mirrored learnings)
 
 A learning about **text layout, offset mapping, selection geometry, or editor architecture** is written to *both* repos in the same change: here in [`LEARNINGS.md`](LEARNINGS.md) (format: `## <role> — <date> — <topic>`) and in Nexus's learnings under `homeric/`. Nexus's AGENTS.md carries the reciprocal clause. This instruction is the automation — an agent reading either repo's AGENTS.md learns to mirror; there is no sync job.

@@ -83,6 +83,14 @@ void main() {
         homericSentences(cjk).map((r) => cjk.substring(r.start, r.end)),
         ['（一。~[甲。]）', '二。'],
       );
+      // A closing quote before punctuation still closes.
+      const punct = 'He said "One.~[Un.]". Then two.';
+      expect(
+        homericSentences(punct).map((r) => punct.substring(r.start, r.end)),
+        homericSentences('He said "One.". Then two.').map(
+          (r) => r.start == 0 ? 'He said "One.~[Un.]".' : ' Then two.',
+        ),
+      );
       // A straight quote glued before words opens the next sentence.
       const opens = 'One.~[Un.]"Two."';
       expect(

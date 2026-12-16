@@ -3488,6 +3488,51 @@ void main() {
     expect(controller.document.blocks.single.text, '- item');
     expect(before.hasFocus, isTrue);
   });
+
+  group('caretHeight', () {
+    Future<Rect> paintedCaret(WidgetTester tester,
+        {double? caretHeight}) async {
+      final controller = HomericEditorController(document: _document('abc'));
+      final session = HomericTextInputSession(controller: controller);
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_harness(HomericEditableParagraph(
+        controller: controller,
+        inputSession: session,
+        blockId: 'b',
+        focusNode: focusNode,
+        resolveStyle: (_) => _style,
+        paragraphSpec: const BlockParagraphSpec(lineHeight: 2),
+        caretHeight: caretHeight,
+      )));
+      controller.setSelection(const HomericSelection.collapsed(1));
+      focusNode.requestFocus();
+      await tester.pump();
+      return tester.getRect(find.byKey(const ValueKey('homeric-caret-b')));
+    }
+
+    testWidgets('paints the full line box by default', (tester) async {
+      final caret = await paintedCaret(tester);
+      expect(caret.height, closeTo(28, 0.5),
+          reason: '14pt text at line height 2 has a 28pt line box');
+    });
+
+    testWidgets('trims the painted caret to its height, centred on the line',
+        (tester) async {
+      final full = await paintedCaret(tester);
+      final trimmed = await paintedCaret(tester, caretHeight: 16);
+      expect(trimmed.height, 16);
+      expect(trimmed.center.dy, closeTo(full.center.dy, 0.01));
+      expect(trimmed.center.dx, closeTo(full.center.dx, 0.01));
+    });
+
+    testWidgets('is never taller than the line', (tester) async {
+      final caret = await paintedCaret(tester, caretHeight: 80);
+      expect(caret.height, closeTo(28, 0.5));
+    });
+  });
 }
 
 Document _document(String text) => Document([

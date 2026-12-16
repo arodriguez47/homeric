@@ -310,6 +310,7 @@ class HomericEditableParagraph extends StatefulWidget {
     this.inactiveSelectionColor,
     this.composingColor,
     this.caretWidth = 1.5,
+    this.caretHeight,
     this.clipboard = const SystemHomericClipboard(),
     this.pastePolicy = HomericPastePolicy.expandBlocks,
     this.onHostEvent,
@@ -327,7 +328,8 @@ class HomericEditableParagraph extends StatefulWidget {
     this.onHoverExit,
     this.touchSelectionConfiguration,
     this.stylusHandwritingEnabled = true,
-  }) : assert(caretWidth > 0);
+  })  : assert(caretWidth > 0),
+        assert(caretHeight == null || caretHeight > 0);
 
   /// Canonical state owner.
   final HomericEditorController controller;
@@ -427,6 +429,16 @@ class HomericEditableParagraph extends StatefulWidget {
 
   /// Width of the focused caret.
   final double caretWidth;
+
+  /// Painted height of the caret, or null for the full line box.
+  ///
+  /// The line box includes the paragraph's line-height leading, so with a
+  /// tall `lineHeight` the default caret reaches well past the letters.
+  /// A height here trims only what is painted, centred on the line box
+  /// (Flutter's `cursorHeight` convention); never taller than the line.
+  /// Geometry the editor reports (`caretRect`, the IME caret, scrolling
+  /// into view) keeps the full line box.
+  final double? caretHeight;
 
   /// Injectable plain-text clipboard boundary.
   final HomericClipboardAdapter clipboard;
@@ -1471,12 +1483,8 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
           ),
           if (caret != null)
             Positioned.fromRect(
-              rect: Rect.fromLTWH(
-                caret.left - widget.caretWidth / 2,
-                caret.top,
-                widget.caretWidth,
-                caret.height,
-              ),
+              key: ValueKey<String>('homeric-caret-${widget.blockId}'),
+              rect: _paintedCaretRect(caret),
               child: ValueListenableBuilder<bool>(
                 valueListenable: _caretVisibility,
                 builder: (_, visible, __) => IgnorePointer(
@@ -1491,12 +1499,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
               key: ValueKey<String>(
                 'homeric-floating-caret-${widget.blockId}',
               ),
-              rect: Rect.fromLTWH(
-                floatingCaret.left - widget.caretWidth / 2,
-                floatingCaret.top,
-                widget.caretWidth,
-                floatingCaret.height,
-              ),
+              rect: _paintedCaretRect(floatingCaret),
               child: IgnorePointer(
                 child: ColoredBox(color: caretColor),
               ),
@@ -4988,6 +4991,18 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     _dismissContextMenu();
     _hideLocalTouchSelectionChrome();
     _relocate(hit.position, hit.position, affinity: hit.affinity);
+  }
+
+  /// The rect the caret paints in for the line box [caret]: caretWidth
+  /// wide, and caretHeight tall when one is set, centred on the line.
+  Rect _paintedCaretRect(Rect caret) {
+    final height = math.min(widget.caretHeight ?? caret.height, caret.height);
+    return Rect.fromLTWH(
+      caret.left - widget.caretWidth / 2,
+      caret.top + (caret.height - height) / 2,
+      widget.caretWidth,
+      height,
+    );
   }
 
   static int _assoc(HomericCaretAffinity affinity) =>

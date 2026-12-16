@@ -61,6 +61,11 @@ void main() {
         homericAddAlternative('一。~[甲。]二。', 8)!.text,
         '一。~[甲。]二。~[二。]',
       );
+      // A Latin sentence glued after a version stays its own.
+      expect(
+        homericAddAlternative('One.~[Un.]Two.', 12)!.text,
+        'One.~[Un.]Two.~[Two.]',
+      );
       // At the shared boundary the caret belongs to the sentence after.
       expect(homericAlternativeAt(text, 7)!.chosen(text), '二。');
       expect(

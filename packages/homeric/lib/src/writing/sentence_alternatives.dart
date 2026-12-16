@@ -190,24 +190,45 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
   for (final m in matches) {
     if (caret > m.start && caret < m.end) return null;
   }
-  final (plain, toSource) = _withoutMarks(text, matches);
-  final at = _plainOffset(caret, matches);
-  final sentences = homericSentences(plain);
+  // Segment the source itself: homericSentences reads each version as
+  // a space, so a sentence glued after one (`One.~[Un.]Two.`) stays its
+  // own, as sentence focus shows it.
+  final sentences = homericSentences(text);
   for (final s in sentences) {
     final last = identical(s, sentences.last);
-    if (at < s.start || (at >= s.end && !last)) continue;
-    final start = _skipOpening(plain, s.start, s.end);
+    if (caret < s.start || (caret >= s.end && !last)) continue;
+    var start = s.start;
+    // Versions the break moved in front of this sentence aren't its words.
+    for (var moved = true; moved;) {
+      moved = false;
+      while (start < s.end && text[start].trim().isEmpty) {
+        start++;
+      }
+      for (final m in matches) {
+        if (m.start == start) {
+          start = m.end;
+          moved = true;
+        }
+      }
+    }
+    start = _skipOpening(text, start, s.end);
+    // The end goes just before any marks there: a new version goes
+    // first, right after the words.
     var end = s.end;
-    while (end > start && plain[end - 1].trim().isEmpty) {
-      end--;
+    for (var moved = true; moved;) {
+      moved = false;
+      while (end > start && text[end - 1].trim().isEmpty) {
+        end--;
+      }
+      for (final m in matches) {
+        if (m.end == end && m.start >= start) {
+          end = m.start;
+          moved = true;
+        }
+      }
     }
     if (end <= start) return null;
-    // The end maps to just before any marks there: a new version goes
-    // first, right after the words.
-    return (
-      start: _toSourceAfter(start, matches),
-      end: _endBeforeMarks(end, toSource),
-    );
+    return (start: start, end: end);
   }
   return null;
 }

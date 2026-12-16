@@ -15,7 +15,7 @@
 /// drop the rest, each as a plain edit of one block's text.
 library;
 
-import 'note_marks.dart' show HomericMarkScan;
+import 'note_marks.dart' show HomericMarkScan, HomericNoteMarks;
 import 'sentences.dart';
 
 /// One sentence and the versions written beside it.
@@ -76,7 +76,8 @@ List<HomericAlternativeSet> homericAlternativeSets(
     }
   }
   // Sentences are found in the text a reader sees, with every mark gone.
-  final (plain, toSource) = _withoutMarks(text, matches);
+  final (plain, _) = _withoutMarks(text, matches);
+  int toSourceStart(int at) => _toSourceAfter(at, matches);
   final sentences = homericSentences(plain);
   final sets = <HomericAlternativeSet>[];
   for (final run in runs) {
@@ -87,7 +88,7 @@ List<HomericAlternativeSet> homericAlternativeSets(
       if (s.start < at) sentenceStart = s.start;
     }
     sentenceStart = _skipOpening(plain, sentenceStart, at);
-    final start = toSource(sentenceStart);
+    final start = toSourceStart(sentenceStart);
     sets.add(HomericAlternativeSet(
       sentenceStart: start,
       sentenceEnd: run.first.start,
@@ -114,8 +115,9 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
 /// [text] with another version of the sentence at [caret] written after
 /// it, and where that version's words sit, so a host can select them for
 /// the writer to type over. The new version starts as a copy of the
-/// sentence. Null when there is no sentence there: an empty line, or a
-/// caret inside a mark.
+/// sentence. Null when there is no sentence there (an empty line, a caret
+/// inside a mark) or when the sentence can't be kept as a version
+/// ([homericCanBeAlternative]).
 ({String text, int start, int end})? homericAddAlternative(
   String text,
   int caret,
@@ -128,6 +130,7 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
       return null;
     }
     final words = existing.chosen(text);
+    if (!homericCanBeAlternative(words)) return null;
     final insert = '~[$words]';
     final at = existing.end;
     return (
@@ -139,6 +142,7 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
   final range = homericSentenceRange(text, caret);
   if (range == null) return null;
   final words = text.substring(range.start, range.end);
+  if (!homericCanBeAlternative(words)) return null;
   final insert = '~[$words]';
   return (
     text: text.replaceRange(range.end, range.end, insert),
@@ -169,7 +173,10 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
     if (end <= start) return null;
     // The end maps to just before any marks there: a new version goes
     // first, right after the words.
-    return (start: toSource(start), end: _endBeforeMarks(end, toSource));
+    return (
+      start: _toSourceAfter(start, matches),
+      end: _endBeforeMarks(end, toSource),
+    );
   }
   return null;
 }
@@ -177,6 +184,8 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
 /// [text] with version [index] of [set] made the chosen sentence: its
 /// words take the sentence's place, and the sentence becomes a version
 /// in its slot, so nothing is lost. Index 0 is the chosen one already.
+/// [text] comes back as it was when the sentence can't be kept as a
+/// version ([homericCanBeAlternative]).
 String homericChooseAlternative(
   String text,
   HomericAlternativeSet set,
@@ -184,6 +193,8 @@ String homericChooseAlternative(
 ) {
   if (index <= 0 || index > set.marks.length) return text;
   final versions = set.versions(text);
+  // The sentence that reads now becomes a version: it must be one.
+  if (!homericCanBeAlternative(versions[0])) return text;
   final chosen = versions[index];
   final rest = [
     versions[0],
@@ -195,6 +206,16 @@ String homericChooseAlternative(
     set.end,
     '$chosen${rest.map((v) => '~[$v]').join()}',
   );
+}
+
+/// Whether [words] can be written as a `~[version]` and read back whole:
+/// one line, no lone bracket (a `[[link]]` is fine), no code span.
+bool homericCanBeAlternative(String words) {
+  if (words.trim().isEmpty) return false;
+  final mark = '~[$words]';
+  final m = homericAlternativeMark.matchAsPrefix(mark);
+  if (m == null || m.end != mark.length) return false;
+  return !HomericNoteMarks.code.hasMatch(words);
 }
 
 /// [text] with every version of [set] dropped but the chosen sentence.
@@ -263,6 +284,20 @@ int _plainOffset(int source, List<RegExpMatch> matches) {
     }
   }
   return plain;
+}
+
+/// [plain] in the source text, after (not before) any marks removed
+/// there: where a sentence that follows them starts.
+int _toSourceAfter(int plain, List<RegExpMatch> matches) {
+  var shift = 0;
+  for (final m in matches) {
+    if (m.start - shift <= plain) {
+      shift += m.end - m.start;
+    } else {
+      break;
+    }
+  }
+  return plain + shift;
 }
 
 /// [end] in the source text, before (not after) marks that start there.

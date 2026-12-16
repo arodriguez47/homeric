@@ -186,9 +186,22 @@ class HomericMarkScan {
       }
     }
     // `~[another wording]` after a sentence: outside code and comment
-    // lines, and never cutting a `[[link]]` (one may sit inside it).
+    // lines, never cutting a `[[link]]` (one may sit inside it), and never
+    // inside another mark (a note, an aside, a strike, a caption), whose
+    // words it then is.
     final code = [
       for (final m in HomericNoteMarks.code.allMatches(text)) (m.start, m.end),
+    ];
+    final enclosing = [
+      for (final pattern in [
+        HomericNoteMarks.annotation,
+        HomericNoteMarks.inlineFootnote,
+        HomericNoteMarks.inlineComment,
+        HomericNoteMarks.strike,
+        HomericNoteMarks.imageMark,
+      ])
+        for (final m in pattern.allMatches(text))
+          if (!_overlaps(m, [...code, ...commentSpans])) (m.start, m.end),
     ];
     for (final m in homericAlternativeMark.allMatches(text)) {
       if (_overlaps(m, [...code, ...commentSpans])) continue;
@@ -198,6 +211,7 @@ class HomericMarkScan {
           !(l.$1 >= m.start && l.$2 <= m.end))) {
         continue;
       }
+      if (enclosing.any((e) => e.$1 < m.start && e.$2 > m.start)) continue;
       alternatives.add(m);
     }
     final versions = [for (final m in alternatives) (m.start, m.end)];

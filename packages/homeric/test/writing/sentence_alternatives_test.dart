@@ -48,6 +48,36 @@ void main() {
       expect(homericSentenceAlternatives('%% note.~[x]'), isEmpty);
     });
 
+    test('a sentence right after another\'s versions starts after them', () {
+      const text = '一。~[甲。]二。~[乙。]';
+      final sets = homericSentenceAlternatives(text);
+      expect(sets.map((s) => s.chosen(text)), ['一。', '二。']);
+      expect(
+        homericChooseAlternative(text, sets[1], 1),
+        '一。~[甲。]乙。~[二。]',
+      );
+      // Adding to the second sentence leaves the first's version alone.
+      expect(
+        homericAddAlternative('一。~[甲。]二。', 8)!.text,
+        '一。~[甲。]二。~[二。]',
+      );
+    });
+
+    test('a ~[ inside a note, an aside or a strike is that mark\'s words', () {
+      const note = '{{Passage|private note ~[example]}} rest.';
+      expect(homericSentenceAlternatives(note), isEmpty);
+      expect(homericStripMarks(note), 'Passage rest.');
+      expect(homericSentenceAlternatives('A ++aside ~[x]++ b.'), isEmpty);
+      expect(homericSentenceAlternatives('A ~~gone ~[x]~~ b.'), isEmpty);
+    });
+
+    test('hidden versions neither split nor join sentences', () {
+      const text = 'One here.~[Uno. Dos.] Two there.';
+      final sentences = homericSentences(text);
+      expect(sentences, hasLength(2));
+      expect(text.substring(sentences[1].start).trim(), 'Two there.');
+    });
+
     test('previews and exports read only the chosen sentence', () {
       expect(homericStripMarks(two), 'Salt was never counted. It ran on.');
       expect(
@@ -75,6 +105,16 @@ void main() {
         'Salt was never counted.~[Nobody counted salt.]'
         '~[Salt was never counted.] It ran on.',
       );
+    });
+
+    test('a sentence that can\'t be kept as a version gets none', () {
+      expect(homericAddAlternative('Read [this].', 3), isNull);
+      expect(homericAddAlternative('Run `ls` now.', 1), isNull);
+      expect(homericCanBeAlternative('See [[the ledger]].'), isTrue);
+      // Choosing would turn the bracketed sentence into a version: no.
+      const text = 'Read [this].~[Read it.]';
+      final set = homericSentenceAlternatives(text).single;
+      expect(homericChooseAlternative(text, set, 1), text);
     });
 
     test('no sentence: nothing to add', () {

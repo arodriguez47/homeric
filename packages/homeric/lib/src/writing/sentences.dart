@@ -2,6 +2,7 @@
 library;
 
 import '../editing/editor_controller.dart' show BlockTextRange;
+import 'sentence_alternatives.dart' show homericAlternativeMark;
 
 /// Hand-rolled sentence-boundary segmenter for a single block's plain text.
 ///
@@ -20,10 +21,26 @@ import '../editing/editor_controller.dart' show BlockTextRange;
 /// Returned ranges are contiguous and non-overlapping, covering the input
 /// text from `0` to `text.length` (any trailing/leading whitespace is
 /// folded into the adjacent sentence range, never dropped).
+///
+/// A sentence's other versions (`~[words]`) are read as blank space, so
+/// they neither split nor join sentences and stay with the sentence they
+/// follow.
 List<BlockTextRange> homericSentences(String text) {
   if (text.isEmpty) return const [];
 
-  final breakOffsets = _findSentenceBreakOffsets(text);
+  final breakOffsets = _findSentenceBreakOffsets(_maskAlternatives(text));
+  // A break right before a version moves past it: the version stays with
+  // the sentence it was written for.
+  if (text.contains('~[')) {
+    final marks = homericAlternativeMark.allMatches(text).toList();
+    for (var i = 0; i < breakOffsets.length; i++) {
+      for (final m in marks) {
+        if (breakOffsets[i] >= m.start && breakOffsets[i] < m.end) {
+          breakOffsets[i] = m.end;
+        }
+      }
+    }
+  }
 
   final ranges = <BlockTextRange>[];
   var start = 0;
@@ -38,6 +55,15 @@ List<BlockTextRange> homericSentences(String text) {
   }
 
   return ranges;
+}
+
+/// [text] with each `~[version]` turned to spaces of the same length.
+String _maskAlternatives(String text) {
+  if (!text.contains('~[')) return text;
+  return text.replaceAllMapped(
+    homericAlternativeMark,
+    (m) => ' ' * (m.end - m.start),
+  );
 }
 
 /// Known abbreviations whose trailing `.` must never be treated as a

@@ -83,6 +83,16 @@ void main() {
         homericSentences(cjk).map((r) => cjk.substring(r.start, r.end)),
         ['（一。~[甲。]）', '二。'],
       );
+      // A straight quote glued before words opens the next sentence.
+      const opens = 'One.~[Un.]"Two."';
+      expect(
+        homericSentences(opens).map((r) => opens.substring(r.start, r.end)),
+        ['One.~[Un.]', '"Two."'],
+      );
+      expect(
+        homericAddAlternative(opens, 12)!.text,
+        'One.~[Un.]"Two."~["Two."]',
+      );
       // A Latin sentence glued after a version stays its own.
       expect(
         homericAddAlternative('One.~[Un.]Two.', 12)!.text,

@@ -376,10 +376,6 @@ int _toSourceAfter(int plain, List<RegExpMatch> matches) {
   return plain + shift;
 }
 
-/// [end] in the source text, before (not after) marks that start there.
-int _endBeforeMarks(int end, int Function(int) toSource) =>
-    end == 0 ? 0 : toSource(end - 1) + 1;
-
 /// Line openings that are not a sentence's words: spaces, a heading's
 /// `#`, a quote's `>`, a list or to-do marker, a drop cap's `^^`.
 final _opening = RegExp(

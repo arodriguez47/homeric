@@ -91,6 +91,14 @@ void main() {
           (r) => r.start == 0 ? 'He said "One.~[Un.]".' : ' Then two.',
         ),
       );
+      // Before a dash or a letter outside the BMP, it opens.
+      for (final next in ['"—Two."', '"𐐀wo."']) {
+        final text = 'One.~[Un.]$next';
+        expect(
+          homericSentences(text).map((r) => text.substring(r.start, r.end)),
+          ['One.~[Un.]', next],
+        );
+      }
       // A straight quote glued before words opens the next sentence.
       const opens = 'One.~[Un.]"Two."';
       expect(

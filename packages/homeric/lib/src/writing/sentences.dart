@@ -106,18 +106,22 @@ List<BlockTextRange> homericSentences(String text) {
   );
 }
 
-final _wordChar = RegExp(r'[\p{L}\p{N}]', unicode: true);
+const _clauseEnds = {'.', ',', ';', ':', '!', '?', '\u2026'};
 
 /// Whether the character at [at] in [text] closes what comes before it.
-/// A straight quote reads both ways: before a letter or digit it opens
-/// the next sentence (`One.~[Un.]"Two."`); before anything else (a space,
-/// the end, a closer, punctuation) it closes (`"One.~[Un.]".`).
+/// A straight quote reads both ways: it closes before a space, the end,
+/// another closer or punctuation that ends a clause (`"One.~[Un.]".`,
+/// `"One.~[Un.]" Two.`); before anything else (words, a dash, `¿`) it
+/// opens the next sentence (`One.~[Un.]"Two."`, `One.~[Un.]"—Two."`).
 bool _closesHere(String text, int at) {
   final char = text[at];
   if (!_isClosingQuoteOrParen(char)) return false;
   if (char != '"' && char != "'") return true;
   if (at + 1 >= text.length) return true;
-  return !_wordChar.hasMatch(text[at + 1]);
+  final after = text[at + 1];
+  return after.trim().isEmpty ||
+      _isClosingQuoteOrParen(after) ||
+      _clauseEnds.contains(after);
 }
 
 /// Known abbreviations whose trailing `.` must never be treated as a

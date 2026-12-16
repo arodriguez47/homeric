@@ -80,15 +80,25 @@ List<HomericAlternativeSet> homericAlternativeSets(
   int toSourceStart(int at) => _toSourceAfter(at, matches);
   final sentences = homericSentences(plain);
   final sets = <HomericAlternativeSet>[];
+  var previousEnd = 0;
   for (final run in runs) {
     final at = _plainOffset(run.first.start, matches);
-    // The sentence that ends where the marks begin.
+    // The sentence that ends where the marks begin, never reaching back
+    // past an earlier run in the same sentence.
     var sentenceStart = 0;
     for (final s in sentences) {
       if (s.start < at) sentenceStart = s.start;
     }
     sentenceStart = _skipOpening(plain, sentenceStart, at);
-    final start = toSourceStart(sentenceStart);
+    var start = toSourceStart(sentenceStart);
+    if (start < previousEnd) start = previousEnd;
+    while (start < run.first.start && text[start].trim().isEmpty) {
+      start++;
+    }
+    // Versions with no words before them (the sentence was deleted)
+    // still form a set, with nothing chosen.
+    if (start > run.first.start) start = run.first.start;
+    previousEnd = run.last.end;
     sets.add(HomericAlternativeSet(
       sentenceStart: start,
       sentenceEnd: run.first.start,
@@ -129,26 +139,42 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
     if (existing.marks.any((m) => caret > m.start && caret < m.end)) {
       return null;
     }
-    final words = existing.chosen(text);
-    if (!homericCanBeAlternative(words)) return null;
-    final insert = '~[$words]';
-    final at = existing.end;
-    return (
-      text: text.replaceRange(at, at, insert),
-      start: at + 2,
-      end: at + 2 + words.length,
+    return _added(
+      text,
+      existing.chosen(text),
+      existing.sentenceStart,
+      existing.end,
     );
   }
   final range = homericSentenceRange(text, caret);
   if (range == null) return null;
-  final words = text.substring(range.start, range.end);
-  if (!homericCanBeAlternative(words)) return null;
-  final insert = '~[$words]';
-  return (
-    text: text.replaceRange(range.end, range.end, insert),
-    start: range.end + 2,
-    end: range.end + 2 + words.length,
+  return _added(
+    text,
+    text.substring(range.start, range.end),
+    range.start,
+    range.end,
   );
+}
+
+/// [text] with `~[words]` put in at [at] for the sentence from
+/// [sentenceStart], if the result reads back as that sentence with one
+/// more version; null if it doesn't (the sentence ends inside a strike, a
+/// backtick pairs with the copy, and so on).
+({String text, int start, int end})? _added(
+  String text,
+  String words,
+  int sentenceStart,
+  int at,
+) {
+  if (!homericCanBeAlternative(words)) return null;
+  final next = text.replaceRange(at, at, '~[$words]');
+  final ok = homericSentenceAlternatives(next).any(
+    (s) =>
+        s.sentenceStart == sentenceStart &&
+        s.marks.any((m) => m.start == at && m.words == words),
+  );
+  if (!ok) return null;
+  return (text: next, start: at + 2, end: at + 2 + words.length);
 }
 
 /// The sentence of [text] around [caret], from its first letter to its
@@ -184,8 +210,9 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
 /// [text] with version [index] of [set] made the chosen sentence: its
 /// words take the sentence's place, and the sentence becomes a version
 /// in its slot, so nothing is lost. Index 0 is the chosen one already.
-/// [text] comes back as it was when the sentence can't be kept as a
-/// version ([homericCanBeAlternative]).
+/// [text] comes back as it was when the swap wouldn't read back the same
+/// (the sentence can't be kept as a version, or a version of two
+/// sentences would split): [homericCanChooseAlternative] says so first.
 String homericChooseAlternative(
   String text,
   HomericAlternativeSet set,
@@ -193,20 +220,43 @@ String homericChooseAlternative(
 ) {
   if (index <= 0 || index > set.marks.length) return text;
   final versions = set.versions(text);
-  // The sentence that reads now becomes a version: it must be one.
-  if (!homericCanBeAlternative(versions[0])) return text;
   final chosen = versions[index];
   final rest = [
-    versions[0],
+    // Nothing chosen (its words were deleted): nothing to keep.
+    if (versions[0].trim().isNotEmpty) versions[0],
     for (var i = 1; i < versions.length; i++)
       if (i != index) versions[i],
   ];
-  return text.replaceRange(
+  // The sentence that reads now becomes a version: it must be one.
+  if (!rest.every(homericCanBeAlternative)) return text;
+  final next = text.replaceRange(
     set.sentenceStart,
     set.end,
     '$chosen${rest.map((v) => '~[$v]').join()}',
   );
+  // It must read back the same way: one set, the new words chosen, the
+  // rest as its versions (a version of two sentences would split).
+  if (rest.isEmpty) return next;
+  final back = homericSentenceAlternatives(next)
+      .where((s) => s.sentenceStart == set.sentenceStart)
+      .firstOrNull;
+  if (back == null ||
+      back.chosen(next) != chosen ||
+      back.marks.length != rest.length ||
+      !Iterable<int>.generate(rest.length)
+          .every((i) => back.marks[i].words == rest[i])) {
+    return text;
+  }
+  return next;
 }
+
+/// Whether choosing version [index] of [set] in [text] works.
+bool homericCanChooseAlternative(
+  String text,
+  HomericAlternativeSet set,
+  int index,
+) =>
+    homericChooseAlternative(text, set, index) != text;
 
 /// Whether [words] can be written as a `~[version]` and read back whole:
 /// one line, no lone bracket (a `[[link]]` is fine), no code span.

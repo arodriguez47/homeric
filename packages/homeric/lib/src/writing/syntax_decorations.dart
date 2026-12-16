@@ -797,6 +797,21 @@ List<Decoration> _withoutOverlappingHides(List<Decoration> decorations) {
 bool _insideAlternative(int? caret, int start, int end) =>
     caret != null && caret > start && caret < end;
 
+/// Inline spec over a run of `~[version]` marks being written: the host
+/// sets the versions apart from the sentence that reads (quieter ink, say)
+/// in its run style resolver. A host that doesn't know it shows them as
+/// plain text.
+@immutable
+final class HomericAlternativeWordsSpec {
+  const HomericAlternativeWordsSpec();
+
+  @override
+  bool operator ==(Object other) => other is HomericAlternativeWordsSpec;
+
+  @override
+  int get hashCode => (HomericAlternativeWordsSpec).hashCode;
+}
+
 /// Widget-slot payload for the mark after a sentence with other versions
 /// written beside it. The host draws something small (the chosen words
 /// stay the ones that read) and can offer the versions from it; [start]
@@ -1118,8 +1133,8 @@ Iterable<Decoration> _layerDecorations(
   }
 
   // `~[another wording]`: one slot after the sentence for all its other
-  // versions. With the caret in one, the run shows as typed, quieter
-  // than the prose.
+  // versions. With the caret in one, the run shows as typed, set apart by
+  // [HomericAlternativeWordsSpec] for the host to style.
   if (on.alternatives) {
     for (final set in homericAlternativeSets(block.text, scan.alternatives)) {
       if (_insideAlternative(caret, set.start, set.end)) {
@@ -1127,7 +1142,7 @@ Iterable<Decoration> _layerDecorations(
           id,
           set.start,
           set.end,
-          spec: const HomericMarkSpec(HomericMarkKind.comment),
+          spec: const HomericAlternativeWordsSpec(),
         );
         continue;
       }

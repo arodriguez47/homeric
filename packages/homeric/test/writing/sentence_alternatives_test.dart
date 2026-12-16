@@ -78,6 +78,31 @@ void main() {
       expect(text.substring(sentences[1].start).trim(), 'Two there.');
     });
 
+    test('two runs in one sentence never hold each other\'s marks', () {
+      const text = 'Salt~[Sea salt] was counted~[tallied] daily.';
+      final sets = homericSentenceAlternatives(text);
+      expect(sets.map((s) => s.chosen(text)), ['Salt', 'was counted']);
+    });
+
+    test('versions with no words before them have nothing chosen', () {
+      const text = '~[One.]';
+      final set = homericSentenceAlternatives(text).single;
+      expect(set.chosen(text), '');
+      expect(homericChooseAlternative(text, set, 1), 'One.');
+    });
+
+    test('a version after a space stays with its sentence', () {
+      const text = 'One here. ~[Uno.] Two there.';
+      final sentences = homericSentences(text);
+      expect(sentences, hasLength(2));
+      expect(text.substring(sentences[1].start).trim(), 'Two there.');
+    });
+
+    test('a literal ~[ in code changes no sentence', () {
+      const text = 'Run `a.~[b. c]` now. Then go.';
+      expect(homericSentences(text), hasLength(2));
+    });
+
     test('previews and exports read only the chosen sentence', () {
       expect(homericStripMarks(two), 'Salt was never counted. It ran on.');
       expect(
@@ -114,6 +139,20 @@ void main() {
       // Choosing would turn the bracketed sentence into a version: no.
       const text = 'Read [this].~[Read it.]';
       final set = homericSentenceAlternatives(text).single;
+      expect(homericChooseAlternative(text, set, 1), text);
+    });
+
+    test('a copy that would not read back is not added', () {
+      // The opener would follow a strike's tildes.
+      expect(homericAddAlternative('This is ~~wrong.~~', 3), isNull);
+      // A lone backtick would pair with the copy's.
+      expect(homericAddAlternative('A `tick. Then `more.', 1), isNull);
+    });
+
+    test('a version of two sentences is not swapped in', () {
+      const text = 'One.~[Uno. Dos.]';
+      final set = homericSentenceAlternatives(text).single;
+      expect(homericCanChooseAlternative(text, set, 1), isFalse);
       expect(homericChooseAlternative(text, set, 1), text);
     });
 
@@ -167,7 +206,7 @@ void main() {
       );
     });
 
-    test('with the caret inside, the version shows as typed, quieter', () {
+    test('with the caret inside, the version shows as typed, set apart', () {
       final decorations =
           HomericSyntax.all.decorationsFor(_block(two), caret: 30).toList();
       expect(decorations.any((d) => d.spec is HomericAlternativeSpec), isFalse);
@@ -176,7 +215,7 @@ void main() {
             d.kind == DecorationKind.inline &&
             d.start == 23 &&
             d.end == 46 &&
-            d.spec == const HomericMarkSpec(HomericMarkKind.comment)),
+            d.spec == const HomericAlternativeWordsSpec()),
         isTrue,
       );
     });

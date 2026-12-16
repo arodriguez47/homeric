@@ -2,7 +2,7 @@
 library;
 
 import '../editing/editor_controller.dart' show BlockTextRange;
-import 'sentence_alternatives.dart' show homericAlternativeMark;
+import 'note_marks.dart' show HomericMarkScan;
 
 /// Hand-rolled sentence-boundary segmenter for a single block's plain text.
 ///
@@ -28,18 +28,23 @@ import 'sentence_alternatives.dart' show homericAlternativeMark;
 List<BlockTextRange> homericSentences(String text) {
   if (text.isEmpty) return const [];
 
-  final breakOffsets = _findSentenceBreakOffsets(_maskAlternatives(text));
-  // A break right before a version moves past it: the version stays with
-  // the sentence it was written for.
-  if (text.contains('~[')) {
-    final marks = homericAlternativeMark.allMatches(text).toList();
-    for (var i = 0; i < breakOffsets.length; i++) {
-      for (final m in marks) {
-        if (breakOffsets[i] >= m.start && breakOffsets[i] < m.end) {
-          breakOffsets[i] = m.end;
-        }
+  final marks = text.contains('~[')
+      ? HomericMarkScan(text).alternatives
+      : const <RegExpMatch>[];
+  final breakOffsets = _findSentenceBreakOffsets(_masked(text, marks));
+  // A break before a version (right before it, or before the spaces in
+  // front of it) moves past it: it stays with the sentence it was
+  // written for.
+  for (var i = 0; i < breakOffsets.length; i++) {
+    var at = breakOffsets[i];
+    for (final m in marks) {
+      var j = at;
+      while (j < m.start && text[j].trim().isEmpty) {
+        j++;
       }
+      if ((at >= m.start && at < m.end) || j == m.start) at = m.end;
     }
+    breakOffsets[i] = at;
   }
 
   final ranges = <BlockTextRange>[];
@@ -57,13 +62,19 @@ List<BlockTextRange> homericSentences(String text) {
   return ranges;
 }
 
-/// [text] with each `~[version]` turned to spaces of the same length.
-String _maskAlternatives(String text) {
-  if (!text.contains('~[')) return text;
-  return text.replaceAllMapped(
-    homericAlternativeMark,
-    (m) => ' ' * (m.end - m.start),
-  );
+/// [text] with each of [marks] turned to spaces of the same length.
+String _masked(String text, List<RegExpMatch> marks) {
+  if (marks.isEmpty) return text;
+  final out = StringBuffer();
+  var from = 0;
+  for (final m in marks) {
+    out
+      ..write(text.substring(from, m.start))
+      ..write(' ' * (m.end - m.start));
+    from = m.end;
+  }
+  out.write(text.substring(from));
+  return out.toString();
 }
 
 /// Known abbreviations whose trailing `.` must never be treated as a

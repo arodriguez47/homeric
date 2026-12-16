@@ -201,7 +201,14 @@ class HomericMarkScan {
         HomericNoteMarks.imageMark,
       ])
         for (final m in pattern.allMatches(text))
-          if (!_overlaps(m, [...code, ...commentSpans])) (m.start, m.end),
+          // Only marks the scan would keep: none in code or a comment
+          // line, none cutting a `[[link]]`.
+          if (!_overlaps(m, [...code, ...commentSpans]) &&
+              !literal.any((l) =>
+                  m.start < l.$2 &&
+                  m.end > l.$1 &&
+                  !(l.$1 >= m.start && l.$2 <= m.end)))
+            (m.start, m.end),
     ];
     for (final m in homericAlternativeMark.allMatches(text)) {
       if (_overlaps(m, [...code, ...commentSpans])) continue;

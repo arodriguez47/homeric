@@ -84,7 +84,7 @@ List<BlockTextRange> homericSentences(String text) {
     final next = m.end < text.length ? text[m.end] : '';
     final gap = next.isNotEmpty &&
             next.trim().isNotEmpty &&
-            !_closers.contains(next) &&
+            !_isClosingQuoteOrParen(next) &&
             !text.startsWith('~[', m.end)
         ? ' '
         : '';
@@ -105,19 +105,6 @@ List<BlockTextRange> homericSentences(String text) {
     },
   );
 }
-
-const _closers = {
-  '"',
-  "'",
-  '\u201D',
-  '\u2019',
-  ')',
-  ']',
-  '}',
-  '\u00BB',
-  '\u300D',
-  '\u300F'
-};
 
 /// Known abbreviations whose trailing `.` must never be treated as a
 /// sentence-terminal period. Deliberately a small, representative set (per

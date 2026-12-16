@@ -71,6 +71,18 @@ void main() {
         homericAddAlternative(quoted, quoted.length - 2)!.text,
         '"Salt was weight.~[Salt weighed.]" She read it.~[She read it.]',
       );
+      // From between two closers, another version joins the set.
+      expect(
+        homericAddAlternative('Salt was weight.~[Salt weighed.]") On.', 33)!
+            .text,
+        'Salt was weight.~[Salt weighed.]~[Salt was weight.]") On.',
+      );
+      // Full-width closers too.
+      const cjk = '（一。~[甲。]）二。';
+      expect(
+        homericSentences(cjk).map((r) => cjk.substring(r.start, r.end)),
+        ['（一。~[甲。]）', '二。'],
+      );
       // A Latin sentence glued after a version stays its own.
       expect(
         homericAddAlternative('One.~[Un.]Two.', 12)!.text,

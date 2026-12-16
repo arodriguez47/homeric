@@ -116,10 +116,15 @@ List<HomericAlternativeSet> homericSentenceAlternatives(String text) =>
 
 /// The set whose sentence or marks hold [offset] in [text], or null.
 HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
+  HomericAlternativeSet? found;
   for (final set in homericSentenceAlternatives(text)) {
-    if (offset >= set.sentenceStart && offset <= set.end) return set;
+    if (offset < set.sentenceStart || offset > set.end) continue;
+    // Where one set ends right where the next sentence starts, the
+    // offset belongs to the sentence that starts there.
+    if (offset == set.sentenceStart) return set;
+    found ??= set;
   }
-  return null;
+  return found;
 }
 
 /// [text] with another version of the sentence at [caret] written after

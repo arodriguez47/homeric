@@ -61,6 +61,12 @@ void main() {
         homericAddAlternative('一。~[甲。]二。', 8)!.text,
         '一。~[甲。]二。~[二。]',
       );
+      // At the shared boundary the caret belongs to the sentence after.
+      expect(homericAlternativeAt(text, 7)!.chosen(text), '二。');
+      expect(
+        homericAddAlternative(text, 7)!.text,
+        '一。~[甲。]二。~[乙。]~[二。]',
+      );
     });
 
     test('a ~[ inside a note, an aside or a strike is that mark\'s words', () {

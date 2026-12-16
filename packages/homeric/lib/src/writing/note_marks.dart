@@ -22,6 +22,8 @@
 /// these marks parses to nothing.
 library;
 
+import 'sentence_alternatives.dart' show homericAlternativeMark;
+
 /// The patterns of each form, for hosts that need one on its own. Most
 /// hosts read a block through [HomericMarkScan], which settles conflicts
 /// between forms.
@@ -183,9 +185,47 @@ class HomericMarkScan {
         ));
       }
     }
+    // `~[another wording]` after a sentence: outside code and comment
+    // lines, never cutting a `[[link]]` (one may sit inside it), and never
+    // inside another mark (a note, an aside, a strike, a caption), whose
+    // words it then is.
+    final code = [
+      for (final m in HomericNoteMarks.code.allMatches(text)) (m.start, m.end),
+    ];
+    final enclosing = [
+      for (final pattern in [
+        HomericNoteMarks.annotation,
+        HomericNoteMarks.inlineFootnote,
+        HomericNoteMarks.inlineComment,
+        HomericNoteMarks.strike,
+        HomericNoteMarks.imageMark,
+      ])
+        for (final m in pattern.allMatches(text))
+          // Only marks the scan would keep: none in code or a comment
+          // line, none cutting a `[[link]]`.
+          if (!_overlaps(m, [...code, ...commentSpans]) &&
+              !literal.any((l) =>
+                  m.start < l.$2 &&
+                  m.end > l.$1 &&
+                  !(l.$1 >= m.start && l.$2 <= m.end)))
+            (m.start, m.end),
+    ];
+    for (final m in homericAlternativeMark.allMatches(text)) {
+      if (_overlaps(m, [...code, ...commentSpans])) continue;
+      if (literal.any((l) =>
+          m.start < l.$2 &&
+          m.end > l.$1 &&
+          !(l.$1 >= m.start && l.$2 <= m.end))) {
+        continue;
+      }
+      if (enclosing.any((e) => e.$1 < m.start && e.$2 > m.start)) continue;
+      alternatives.add(m);
+    }
+    final versions = [for (final m in alternatives) (m.start, m.end)];
     // An image written inside a footnote's or annotation's note is part
     // of that note's text, not a picture of the paragraph.
     final notes = <_Span>[
+      ...versions,
       for (final m in HomericNoteMarks.annotation.allMatches(text))
         if (m.group(2) != null && !_overlaps(m, [...literal, ...commentSpans]))
           (m.start + 2 + m.group(1)!.length, m.end),
@@ -200,6 +240,7 @@ class HomericMarkScan {
     final blocked = [
       ...literal,
       ...commentSpans,
+      ...versions,
       for (final m in images) (m.start, m.end),
     ];
     for (final m in HomericNoteMarks.annotation.allMatches(text)) {
@@ -218,6 +259,7 @@ class HomericMarkScan {
     }
     final taken = [
       ...literal,
+      ...versions,
       for (final m in images) (m.start, m.end),
       ...folded,
       for (final m in references) (m.start, m.end),
@@ -247,6 +289,10 @@ class HomericMarkScan {
   final asides = <RegExpMatch>[];
   final strikes = <RegExpMatch>[];
 
+  /// `~[another wording]` marks, each a version of the sentence before
+  /// it; `homericAlternativeSets` groups them by sentence.
+  final alternatives = <RegExpMatch>[];
+
   /// The `^^` that opens a paragraph with a drop cap; the initial runs
   /// from its `end` to `letterEnd`.
   final dropCaps = <({int start, int end, int letterEnd})>[];
@@ -274,6 +320,7 @@ bool homericInsideMark(String text, int offset) {
     ...scan.asides,
     ...scan.strikes,
     ...scan.images,
+    ...scan.alternatives,
   ]) {
     if (within(m.start, m.end)) return true;
   }
@@ -354,7 +401,8 @@ String homericSuperscriptNumber(int number) =>
     number.toString().split('').map((d) => _superscripts[int.parse(d)]).join();
 
 /// [body] as a reader sees it with the layer folded away: comment lines,
-/// inline comments, images, footnotes and their definitions removed, annotations
+/// inline comments, images, sentence alternatives, footnotes and their
+/// definitions removed, annotations
 /// reduced to their passage, struck text kept without its tildes.
 ///
 /// For previews, exports and titles, where there is no caret to reveal the
@@ -384,9 +432,10 @@ String _stripMarks(String body, {required bool blockStart}) {
           m.end,
           _stripMarks(m.group(1)!, blockStart: false).trim(),
         ),
-      for (final m in scan.strikes)
-        (m.start, m.end, _dropEscapes(m.group(1)!)),
+      for (final m in scan.strikes) (m.start, m.end, _dropEscapes(m.group(1)!)),
       for (final m in scan.images) (m.start, m.end, ''),
+      // Only the chosen sentence reads; its other versions go.
+      for (final m in scan.alternatives) (m.start, m.end, ''),
       if (atBlockStart)
         for (final c in scan.dropCaps) (c.start, c.end, ''),
     ];

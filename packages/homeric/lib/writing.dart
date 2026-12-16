@@ -18,7 +18,8 @@
 ///   `#tags` ([HomericTags]), to-dos ([HomericChecklists]), `---`
 ///   dividers ([HomericDivider]), and the writing layer of asides,
 ///   comments, annotations, footnotes, strikes, drop caps and images
-///   ([HomericMarkScan]).
+///   ([HomericMarkScan]), and sentence alternatives, other versions of a
+///   sentence kept beside it as `~[words]` ([HomericAlternativeSet]).
 /// - Presentation: [HomericTypography], [HomericListGlyphs], hanging list
 ///   lines ([HomericListHang], [HomericListLine]),
 ///   [HomericWritingWidth] and focus dimming ([HomericFocusDimController]).
@@ -46,6 +47,7 @@ export 'src/writing/note_marks.dart';
 export 'src/writing/open_pairs.dart';
 export 'src/writing/phrase_rules.dart';
 export 'src/writing/quote_continuation.dart';
+export 'src/writing/sentence_alternatives.dart';
 export 'src/writing/sentences.dart';
 export 'src/writing/smart_punctuation.dart';
 export 'src/writing/system_corrections.dart';

@@ -31,7 +31,10 @@ List<BlockTextRange> homericSentences(String text) {
   final marks = text.contains('~[')
       ? HomericMarkScan(text).alternatives
       : const <RegExpMatch>[];
-  final breakOffsets = _findSentenceBreakOffsets(_masked(text, marks));
+  final (plain, toSource) = _withoutVersions(text, marks);
+  final breakOffsets = [
+    for (final at in _findSentenceBreakOffsets(plain)) toSource(at),
+  ];
   // A break before a version (right before it, or before the spaces in
   // front of it) moves past it: it stays with the sentence it was
   // written for.
@@ -62,19 +65,58 @@ List<BlockTextRange> homericSentences(String text) {
   return ranges;
 }
 
-/// [text] with each of [marks] turned to spaces of the same length.
-String _masked(String text, List<RegExpMatch> marks) {
-  if (marks.isEmpty) return text;
+/// [text] as the reader sees it, without [marks], and a map from an
+/// offset there back to [text] (an offset at a removed version maps past
+/// it). A version between a sentence's end and words glued after it
+/// (`One.~[Un.]Two.`) reads as one space, so the two stay apart; before a
+/// space, a closing quote or bracket it reads as nothing, so the closer
+/// stays with the sentence it closes.
+(String, int Function(int)) _withoutVersions(
+  String text,
+  List<RegExpMatch> marks,
+) {
+  if (marks.isEmpty) return (text, (int at) => at);
   final out = StringBuffer();
+  final at = <(int, int)>[]; // (offset in out, chars removed there)
   var from = 0;
   for (final m in marks) {
-    out
-      ..write(text.substring(from, m.start))
-      ..write(' ' * (m.end - m.start));
+    out.write(text.substring(from, m.start));
+    final next = m.end < text.length ? text[m.end] : '';
+    final gap = next.isNotEmpty &&
+            next.trim().isNotEmpty &&
+            !_closesHere(text, m.end) &&
+            !text.startsWith('~[', m.end)
+        ? ' '
+        : '';
+    at.add((out.length, m.end - m.start - gap.length));
+    out.write(gap);
     from = m.end;
   }
   out.write(text.substring(from));
-  return out.toString();
+  return (
+    out.toString(),
+    (int offset) {
+      var shift = 0;
+      for (final (q, removed) in at) {
+        if (q > offset) break;
+        shift += removed;
+      }
+      return offset + shift;
+    },
+  );
+}
+
+/// Whether the character at [at] in [text] closes what comes before it.
+/// A straight quote reads both ways: it closes only when a space, the
+/// end or another closer follows it (`One.~[Un.]" Two.`); before words
+/// it opens the next sentence (`One.~[Un.]"Two."`).
+bool _closesHere(String text, int at) {
+  final char = text[at];
+  if (!_isClosingQuoteOrParen(char)) return false;
+  if (char != '"' && char != "'") return true;
+  if (at + 1 >= text.length) return true;
+  final after = text[at + 1];
+  return after.trim().isEmpty || _isClosingQuoteOrParen(after);
 }
 
 /// Known abbreviations whose trailing `.` must never be treated as a

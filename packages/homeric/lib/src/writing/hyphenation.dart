@@ -166,12 +166,36 @@ final class _Agreed extends HomericHyphenator {
   }
 
   static const _germanMarks = [
-    'sch', 'tz', 'ung', 'pf', 'chen', 'lich', 'keit', 'heit', 'schaft',
-    'ei', 'ie', 'zw', 'aa', 'ck',
+    'sch',
+    'tz',
+    'ung',
+    'pf',
+    'chen',
+    'lich',
+    'keit',
+    'heit',
+    'schaft',
+    'ei',
+    'ie',
+    'zw',
+    'aa',
+    'ck',
   ];
   static const _englishMarks = [
-    'tion', 'ment', 'ism', 'ing', 'th', 'ous', 'ness', 'ship', 'able',
-    'wh', 'ee', 'oo', 'ary', 'ly',
+    'tion',
+    'ment',
+    'ism',
+    'ing',
+    'th',
+    'ous',
+    'ness',
+    'ship',
+    'able',
+    'wh',
+    'ee',
+    'oo',
+    'ary',
+    'ly',
   ];
 
   @override

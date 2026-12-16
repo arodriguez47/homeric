@@ -61,6 +61,38 @@ void main() {
         homericAddAlternative('一。~[甲。]二。', 8)!.text,
         '一。~[甲。]二。~[二。]',
       );
+      // A closer after a version stays with the sentence it closes.
+      const quoted = '"Salt was weight.~[Salt weighed.]" She read it.';
+      expect(
+        homericSentences(quoted).map((r) => quoted.substring(r.start, r.end)),
+        ['"Salt was weight.~[Salt weighed.]"', ' She read it.'],
+      );
+      expect(
+        homericAddAlternative(quoted, quoted.length - 2)!.text,
+        '"Salt was weight.~[Salt weighed.]" She read it.~[She read it.]',
+      );
+      // From between two closers, another version joins the set.
+      expect(
+        homericAddAlternative('Salt was weight.~[Salt weighed.]") On.', 33)!
+            .text,
+        'Salt was weight.~[Salt weighed.]~[Salt was weight.]") On.',
+      );
+      // Full-width closers too.
+      const cjk = '（一。~[甲。]）二。';
+      expect(
+        homericSentences(cjk).map((r) => cjk.substring(r.start, r.end)),
+        ['（一。~[甲。]）', '二。'],
+      );
+      // A straight quote glued before words opens the next sentence.
+      const opens = 'One.~[Un.]"Two."';
+      expect(
+        homericSentences(opens).map((r) => opens.substring(r.start, r.end)),
+        ['One.~[Un.]', '"Two."'],
+      );
+      expect(
+        homericAddAlternative(opens, 12)!.text,
+        'One.~[Un.]"Two."~["Two."]',
+      );
       // A Latin sentence glued after a version stays its own.
       expect(
         homericAddAlternative('One.~[Un.]Two.', 12)!.text,

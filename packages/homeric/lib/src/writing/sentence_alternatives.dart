@@ -153,6 +153,13 @@ HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
   }
   final range = homericSentenceRange(text, caret);
   if (range == null) return null;
+  // Past a set but still in its sentence (a closing quote after the
+  // versions): the new version joins that set.
+  for (final set in homericSentenceAlternatives(text)) {
+    if (set.sentenceStart >= range.start && set.end <= range.end) {
+      return _added(text, set.chosen(text), set.sentenceStart, set.end);
+    }
+  }
   return _added(
     text,
     text.substring(range.start, range.end),

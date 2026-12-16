@@ -61,6 +61,16 @@ void main() {
         homericAddAlternative('一。~[甲。]二。', 8)!.text,
         '一。~[甲。]二。~[二。]',
       );
+      // A closer after a version stays with the sentence it closes.
+      const quoted = '"Salt was weight.~[Salt weighed.]" She read it.';
+      expect(
+        homericSentences(quoted).map((r) => quoted.substring(r.start, r.end)),
+        ['"Salt was weight.~[Salt weighed.]"', ' She read it.'],
+      );
+      expect(
+        homericAddAlternative(quoted, quoted.length - 2)!.text,
+        '"Salt was weight.~[Salt weighed.]" She read it.~[She read it.]',
+      );
       // A Latin sentence glued after a version stays its own.
       expect(
         homericAddAlternative('One.~[Un.]Two.', 12)!.text,

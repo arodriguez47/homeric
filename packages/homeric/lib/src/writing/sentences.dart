@@ -31,7 +31,10 @@ List<BlockTextRange> homericSentences(String text) {
   final marks = text.contains('~[')
       ? HomericMarkScan(text).alternatives
       : const <RegExpMatch>[];
-  final breakOffsets = _findSentenceBreakOffsets(_masked(text, marks));
+  final (plain, toSource) = _withoutVersions(text, marks);
+  final breakOffsets = [
+    for (final at in _findSentenceBreakOffsets(plain)) toSource(at),
+  ];
   // A break before a version (right before it, or before the spaces in
   // front of it) moves past it: it stays with the sentence it was
   // written for.
@@ -62,20 +65,59 @@ List<BlockTextRange> homericSentences(String text) {
   return ranges;
 }
 
-/// [text] with each of [marks] turned to spaces of the same length.
-String _masked(String text, List<RegExpMatch> marks) {
-  if (marks.isEmpty) return text;
+/// [text] as the reader sees it, without [marks], and a map from an
+/// offset there back to [text] (an offset at a removed version maps past
+/// it). A version between a sentence's end and words glued after it
+/// (`One.~[Un.]Two.`) reads as one space, so the two stay apart; before a
+/// space, a closing quote or bracket it reads as nothing, so the closer
+/// stays with the sentence it closes.
+(String, int Function(int)) _withoutVersions(
+  String text,
+  List<RegExpMatch> marks,
+) {
+  if (marks.isEmpty) return (text, (int at) => at);
   final out = StringBuffer();
+  final at = <(int, int)>[]; // (offset in out, chars removed there)
   var from = 0;
   for (final m in marks) {
-    out
-      ..write(text.substring(from, m.start))
-      ..write(' ' * (m.end - m.start));
+    out.write(text.substring(from, m.start));
+    final next = m.end < text.length ? text[m.end] : '';
+    final gap = next.isNotEmpty &&
+            next.trim().isNotEmpty &&
+            !_closers.contains(next) &&
+            !text.startsWith('~[', m.end)
+        ? ' '
+        : '';
+    at.add((out.length, m.end - m.start - gap.length));
+    out.write(gap);
     from = m.end;
   }
   out.write(text.substring(from));
-  return out.toString();
+  return (
+    out.toString(),
+    (int offset) {
+      var shift = 0;
+      for (final (q, removed) in at) {
+        if (q > offset) break;
+        shift += removed;
+      }
+      return offset + shift;
+    },
+  );
 }
+
+const _closers = {
+  '"',
+  "'",
+  '\u201D',
+  '\u2019',
+  ')',
+  ']',
+  '}',
+  '\u00BB',
+  '\u300D',
+  '\u300F'
+};
 
 /// Known abbreviations whose trailing `.` must never be treated as a
 /// sentence-terminal period. Deliberately a small, representative set (per

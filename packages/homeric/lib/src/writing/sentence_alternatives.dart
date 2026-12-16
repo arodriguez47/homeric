@@ -1,0 +1,281 @@
+/// Sentence alternatives: other wordings of a sentence, kept beside it.
+///
+/// A sentence holds the words that read (the chosen one); each other
+/// version is typed right after it as `~[another wording]`, so the words
+/// stay plain text a host can store, sync and copy:
+///
+/// ```text
+/// Salt was never counted in sacks.~[Nobody counted salt in sacks.] It…
+/// ```
+///
+/// [HomericSyntax] folds the marks into one small slot
+/// ([HomericAlternativeSpec]) until the caret is inside one, and
+/// [homericStripMarks] leaves them out, so previews and exports read only
+/// the chosen sentence. The helpers here add a version, choose one and
+/// drop the rest, each as a plain edit of one block's text.
+library;
+
+import 'note_marks.dart' show HomericMarkScan;
+import 'sentences.dart';
+
+/// One sentence and the versions written beside it.
+class HomericAlternativeSet {
+  /// Creates a set; [marks] run on from [sentenceEnd] without a gap.
+  const HomericAlternativeSet({
+    required this.sentenceStart,
+    required this.sentenceEnd,
+    required this.marks,
+  });
+
+  /// Where the chosen sentence starts in the block's text.
+  final int sentenceStart;
+
+  /// Where the chosen sentence ends, and the first mark starts.
+  final int sentenceEnd;
+
+  /// Each `~[version]`, in order, with its words.
+  final List<({int start, int end, String words})> marks;
+
+  /// Where the marks start: right after the chosen sentence.
+  int get start => sentenceEnd;
+
+  /// Where the last mark ends.
+  int get end => marks.last.end;
+
+  /// The chosen sentence's words, from [text].
+  String chosen(String text) => text.substring(sentenceStart, sentenceEnd);
+
+  /// The chosen sentence first, then every other version.
+  List<String> versions(String text) => [
+        chosen(text),
+        for (final m in marks) m.words,
+      ];
+}
+
+/// The pattern of one `~[version]` mark. A `[[link]]` may sit inside the
+/// words; a lone bracket may not. A `~` right before (`~~[`) is a
+/// strikethrough's, and a backslash (`\~[`) keeps the tilde plain.
+final RegExp homericAlternativeMark = RegExp(
+  r'(?<!~)(?<=(?:^|[^\\])(?:\\\\)*)~\[((?:\[\[[^\[\]\n]*\]\]|[^\[\]\n])+)\]',
+);
+
+/// Every run of `~[version]` marks in [matches] (from one block's [text]),
+/// grouped with the sentence they follow.
+List<HomericAlternativeSet> homericAlternativeSets(
+  String text,
+  List<RegExpMatch> matches,
+) {
+  if (matches.isEmpty) return const [];
+  // Runs of marks that touch.
+  final runs = <List<RegExpMatch>>[];
+  for (final m in matches) {
+    if (runs.isNotEmpty && runs.last.last.end == m.start) {
+      runs.last.add(m);
+    } else {
+      runs.add([m]);
+    }
+  }
+  // Sentences are found in the text a reader sees, with every mark gone.
+  final (plain, toSource) = _withoutMarks(text, matches);
+  final sentences = homericSentences(plain);
+  final sets = <HomericAlternativeSet>[];
+  for (final run in runs) {
+    final at = _plainOffset(run.first.start, matches);
+    // The sentence that ends where the marks begin.
+    var sentenceStart = 0;
+    for (final s in sentences) {
+      if (s.start < at) sentenceStart = s.start;
+    }
+    sentenceStart = _skipOpening(plain, sentenceStart, at);
+    final start = toSource(sentenceStart);
+    sets.add(HomericAlternativeSet(
+      sentenceStart: start,
+      sentenceEnd: run.first.start,
+      marks: [
+        for (final m in run) (start: m.start, end: m.end, words: m.group(1)!),
+      ],
+    ));
+  }
+  return sets;
+}
+
+/// The sentence alternatives in one block's [text].
+List<HomericAlternativeSet> homericSentenceAlternatives(String text) =>
+    homericAlternativeSets(text, _scanMarks(text));
+
+/// The set whose sentence or marks hold [offset] in [text], or null.
+HomericAlternativeSet? homericAlternativeAt(String text, int offset) {
+  for (final set in homericSentenceAlternatives(text)) {
+    if (offset >= set.sentenceStart && offset <= set.end) return set;
+  }
+  return null;
+}
+
+/// [text] with another version of the sentence at [caret] written after
+/// it, and where that version's words sit, so a host can select them for
+/// the writer to type over. The new version starts as a copy of the
+/// sentence. Null when there is no sentence there: an empty line, or a
+/// caret inside a mark.
+({String text, int start, int end})? homericAddAlternative(
+  String text,
+  int caret,
+) {
+  if (caret < 0 || caret > text.length) return null;
+  final existing = homericAlternativeAt(text, caret);
+  if (existing != null) {
+    // Inside a mark: no sentence of its own to vary.
+    if (existing.marks.any((m) => caret > m.start && caret < m.end)) {
+      return null;
+    }
+    final words = existing.chosen(text);
+    final insert = '~[$words]';
+    final at = existing.end;
+    return (
+      text: text.replaceRange(at, at, insert),
+      start: at + 2,
+      end: at + 2 + words.length,
+    );
+  }
+  final range = homericSentenceRange(text, caret);
+  if (range == null) return null;
+  final words = text.substring(range.start, range.end);
+  final insert = '~[$words]';
+  return (
+    text: text.replaceRange(range.end, range.end, insert),
+    start: range.end + 2,
+    end: range.end + 2 + words.length,
+  );
+}
+
+/// The sentence of [text] around [caret], from its first letter to its
+/// last mark of punctuation (spaces after it left out). Null for a caret
+/// with no words around it, or one inside a `~[version]`.
+({int start, int end})? homericSentenceRange(String text, int caret) {
+  final matches = _scanMarks(text);
+  for (final m in matches) {
+    if (caret > m.start && caret < m.end) return null;
+  }
+  final (plain, toSource) = _withoutMarks(text, matches);
+  final at = _plainOffset(caret, matches);
+  final sentences = homericSentences(plain);
+  for (final s in sentences) {
+    final last = identical(s, sentences.last);
+    if (at < s.start || (at >= s.end && !last)) continue;
+    final start = _skipOpening(plain, s.start, s.end);
+    var end = s.end;
+    while (end > start && plain[end - 1].trim().isEmpty) {
+      end--;
+    }
+    if (end <= start) return null;
+    // The end maps to just before any marks there: a new version goes
+    // first, right after the words.
+    return (start: toSource(start), end: _endBeforeMarks(end, toSource));
+  }
+  return null;
+}
+
+/// [text] with version [index] of [set] made the chosen sentence: its
+/// words take the sentence's place, and the sentence becomes a version
+/// in its slot, so nothing is lost. Index 0 is the chosen one already.
+String homericChooseAlternative(
+  String text,
+  HomericAlternativeSet set,
+  int index,
+) {
+  if (index <= 0 || index > set.marks.length) return text;
+  final versions = set.versions(text);
+  final chosen = versions[index];
+  final rest = [
+    versions[0],
+    for (var i = 1; i < versions.length; i++)
+      if (i != index) versions[i],
+  ];
+  return text.replaceRange(
+    set.sentenceStart,
+    set.end,
+    '$chosen${rest.map((v) => '~[$v]').join()}',
+  );
+}
+
+/// [text] with every version of [set] dropped but the chosen sentence.
+String homericKeepChosenAlternative(String text, HomericAlternativeSet set) =>
+    text.replaceRange(set.start, set.end, '');
+
+/// [text] with version [index] (1 and up) of [set] dropped.
+String homericDropAlternative(
+  String text,
+  HomericAlternativeSet set,
+  int index,
+) {
+  if (index <= 0 || index > set.marks.length) return text;
+  final m = set.marks[index - 1];
+  return text.replaceRange(m.start, m.end, '');
+}
+
+/// [text] with every `~[version]` taken out: what a reader sees.
+String homericStripAlternatives(String text) {
+  final matches = _scanMarks(text);
+  if (matches.isEmpty) return text;
+  return _withoutMarks(text, matches).$1;
+}
+
+/// The marks the writing layer reads in [text]: [HomericMarkScan] settles
+/// them against code spans and `%%` lines, where a mark stays literal.
+List<RegExpMatch> _scanMarks(String text) => HomericMarkScan(text).alternatives;
+
+/// [text] with [matches] removed, and a map from an offset in that text
+/// back to [text]: an offset at a removed mark maps to the mark's start.
+(String, int Function(int)) _withoutMarks(
+  String text,
+  List<RegExpMatch> matches,
+) {
+  final out = StringBuffer();
+  var from = 0;
+  for (final m in matches) {
+    out.write(text.substring(from, m.start));
+    from = m.end;
+  }
+  out.write(text.substring(from));
+  int toSource(int plain) {
+    var shift = 0;
+    for (final m in matches) {
+      if (m.start - shift < plain) {
+        shift += m.end - m.start;
+      } else {
+        break;
+      }
+    }
+    return plain + shift;
+  }
+
+  return (out.toString(), toSource);
+}
+
+/// [source] (an offset in the text with marks) as an offset in the text
+/// without them.
+int _plainOffset(int source, List<RegExpMatch> matches) {
+  var plain = source;
+  for (final m in matches) {
+    if (m.end <= source) {
+      plain -= m.end - m.start;
+    } else if (m.start < source) {
+      plain -= source - m.start;
+    }
+  }
+  return plain;
+}
+
+/// [end] in the source text, before (not after) marks that start there.
+int _endBeforeMarks(int end, int Function(int) toSource) =>
+    end == 0 ? 0 : toSource(end - 1) + 1;
+
+/// Line openings that are not a sentence's words: spaces, a heading's
+/// `#`, a quote's `>`, a list or to-do marker, a drop cap's `^^`.
+final _opening = RegExp(
+  r'^(?:\s+|#{1,6} |> ?|[-*+] (?:\[[ xX]\] )?|\d+[.)] |\[[ xX]\] |\^\^)+',
+);
+
+int _skipOpening(String plain, int start, int limit) {
+  final m = _opening.firstMatch(plain.substring(start, limit));
+  return m == null ? start : start + m.end;
+}

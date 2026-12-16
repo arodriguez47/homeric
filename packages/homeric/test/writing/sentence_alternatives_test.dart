@@ -1,0 +1,158 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:homeric/homeric.dart';
+import 'package:homeric/writing.dart';
+
+Block _block(String text, {String id = 'b'}) =>
+    Block(id: id, type: 'paragraph', runs: [InlineRun(text)]);
+
+void main() {
+  const two = 'Salt was never counted.~[Nobody counted salt.] It ran on.';
+
+  group('reading alternatives', () {
+    test('groups the marks with the sentence before them', () {
+      final sets = homericSentenceAlternatives(two);
+      expect(sets, hasLength(1));
+      expect(sets.single.chosen(two), 'Salt was never counted.');
+      expect(sets.single.versions(two), [
+        'Salt was never counted.',
+        'Nobody counted salt.',
+      ]);
+    });
+
+    test('a run of marks is one set; a later sentence starts its own', () {
+      const text = 'One.~[Un.]~[Uno.] Two here.~[Deux.]';
+      final sets = homericSentenceAlternatives(text);
+      expect(sets, hasLength(2));
+      expect(sets[0].versions(text), ['One.', 'Un.', 'Uno.']);
+      expect(sets[1].versions(text), ['Two here.', 'Deux.']);
+    });
+
+    test('a list marker or heading is not part of the sentence', () {
+      const text = '- First item.~[Item one.]';
+      expect(
+          homericSentenceAlternatives(text).single.chosen(text), 'First item.');
+    });
+
+    test('a link may sit inside a version', () {
+      const text = 'See it.~[See [[the ledger]].]';
+      expect(
+        homericSentenceAlternatives(text).single.marks.single.words,
+        'See [[the ledger]].',
+      );
+    });
+
+    test('code, a struck ~~[ and an escaped \\~[ stay literal', () {
+      expect(homericSentenceAlternatives('Run `a~[b]` now.'), isEmpty);
+      expect(homericSentenceAlternatives(r'Plain \~[tilde] here.'), isEmpty);
+      expect(homericSentenceAlternatives('~~[gone]~~ old.'), isEmpty);
+      expect(homericSentenceAlternatives('%% note.~[x]'), isEmpty);
+    });
+
+    test('previews and exports read only the chosen sentence', () {
+      expect(homericStripMarks(two), 'Salt was never counted. It ran on.');
+      expect(
+          homericStripAlternatives(two), 'Salt was never counted. It ran on.');
+    });
+  });
+
+  group('editing alternatives', () {
+    test('adds a copy of the sentence at the caret, selected', () {
+      const text = 'First one. Second one here.';
+      final added = homericAddAlternative(text, 14)!;
+      expect(added.text, 'First one. Second one here.~[Second one here.]');
+      expect(added.text.substring(added.start, added.end), 'Second one here.');
+    });
+
+    test('a caret in the space after a sentence varies that sentence', () {
+      final added = homericAddAlternative('One. Two.', 9)!;
+      expect(added.text, 'One. Two.~[Two.]');
+    });
+
+    test('a second version goes after the first', () {
+      final added = homericAddAlternative(two, 3)!;
+      expect(
+        added.text,
+        'Salt was never counted.~[Nobody counted salt.]'
+        '~[Salt was never counted.] It ran on.',
+      );
+    });
+
+    test('no sentence: nothing to add', () {
+      expect(homericAddAlternative('', 0), isNull);
+      expect(homericAddAlternative('   ', 1), isNull);
+      // Inside a version's own words.
+      expect(homericAddAlternative(two, 28), isNull);
+    });
+
+    test('choosing a version swaps it in and keeps the old one', () {
+      const text = 'One.~[Un.]~[Uno.] Two.';
+      final set = homericSentenceAlternatives(text).first;
+      expect(homericChooseAlternative(text, set, 2), 'Uno.~[One.]~[Un.] Two.');
+      expect(homericChooseAlternative(text, set, 0), text);
+    });
+
+    test('keep the chosen one, or drop one version', () {
+      const text = 'One.~[Un.]~[Uno.] Two.';
+      final set = homericSentenceAlternatives(text).first;
+      expect(homericKeepChosenAlternative(text, set), 'One. Two.');
+      expect(homericDropAlternative(text, set, 1), 'One.~[Uno.] Two.');
+    });
+  });
+
+  group('live preview', () {
+    test('folds the run into one slot after the sentence', () {
+      final decorations =
+          HomericSyntax.all.decorationsFor(_block(two)).toList();
+      final slots =
+          decorations.where((d) => d.spec is HomericAlternativeSpec).toList();
+      expect(slots, hasLength(1));
+      expect(slots.single.start, 23);
+      expect((slots.single.spec! as HomericAlternativeSpec).count, 1);
+      expect(
+        decorations.any((d) =>
+            d.kind == DecorationKind.replace && d.start == 23 && d.end == 46),
+        isTrue,
+      );
+    });
+
+    test('a reading view shows no slot, only the chosen words', () {
+      final decorations = HomericSyntax.all
+          .decorationsFor(_block(two), alternativeMarks: false)
+          .toList();
+      expect(decorations.any((d) => d.spec is HomericAlternativeSpec), isFalse);
+      expect(
+        decorations
+            .any((d) => d.kind == DecorationKind.replace && d.start == 23),
+        isTrue,
+      );
+    });
+
+    test('with the caret inside, the version shows as typed, quieter', () {
+      final decorations =
+          HomericSyntax.all.decorationsFor(_block(two), caret: 30).toList();
+      expect(decorations.any((d) => d.spec is HomericAlternativeSpec), isFalse);
+      expect(
+        decorations.any((d) =>
+            d.kind == DecorationKind.inline &&
+            d.start == 23 &&
+            d.end == 46 &&
+            d.spec == const HomericMarkSpec(HomericMarkKind.comment)),
+        isTrue,
+      );
+    });
+
+    test('a link inside a folded version opens no slot', () {
+      final decorations = HomericSyntax.all
+          .decorationsFor(_block('See it.~[See [[the ledger]].]'))
+          .toList();
+      expect(decorations.any((d) => d.spec is HomericWikiLinkSpec), isFalse);
+    });
+
+    test('off, the marks stay as typed', () {
+      final decorations = const HomericSyntax(alternatives: false)
+          .decorationsFor(_block(two))
+          .toList();
+      expect(decorations.any((d) => d.spec is HomericAlternativeSpec), isFalse);
+    });
+  });
+}

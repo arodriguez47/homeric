@@ -30,6 +30,7 @@ import 'list_glyphs.dart';
 import 'list_hang.dart';
 import 'marker_stroke.dart';
 import 'note_marks.dart';
+import 'sentence_alternatives.dart' show homericAlternativeSets;
 import 'tags.dart';
 import 'wiki_links.dart';
 
@@ -149,6 +150,7 @@ final class HomericSyntax {
     this.strike = true,
     this.dropCaps = true,
     this.images = true,
+    this.alternatives = true,
     this.listGlyphs = true,
     this.hangingLists = false,
     this.hangingTodos = false,
@@ -209,6 +211,11 @@ final class HomericSyntax {
   /// `(img src|caption)` pictures ([HomericImageSpec]).
   final bool images;
 
+  /// `~[another wording]` after a sentence: its other versions, folded
+  /// into one [HomericAlternativeSpec] slot until the caret is inside
+  /// one (see `sentence_alternatives.dart`).
+  final bool alternatives;
+
   /// List markers by depth ([HomericListGlyphs]): ● ◯ □ and 1 / a / I.
   /// Off, a bullet shows as • and a number as typed.
   final bool listGlyphs;
@@ -251,10 +258,15 @@ final class HomericSyntax {
   /// With [source], nothing is folded: every mark shows as typed at once,
   /// whatever the caret, and what live preview would fold carries a
   /// [HomericSourceMarkSpec] for the host to set apart ([asSource]).
+  ///
+  /// [alternativeMarks] puts a [HomericAlternativeSpec] slot after a
+  /// sentence with other versions; off, a reading view shows only the
+  /// chosen sentence, with no sign of the rest.
   Iterable<Decoration> decorationsFor(
     Block block, {
     int? caret,
     bool noteMarkers = true,
+    bool alternativeMarks = true,
     HomericDropCapLayout? dropCap,
     HomericIndentFilter? indentFilter,
     Set<String> indentTypes = HomericBlockIndent.defaultTypes,
@@ -288,6 +300,7 @@ final class HomericSyntax {
       block,
       caret: caret,
       noteMarkers: noteMarkers,
+      alternativeMarks: alternativeMarks,
       dropCap: dropCap,
       hangs: true,
       indentFilter: indentFilter,
@@ -326,6 +339,7 @@ final class HomericSyntax {
     Block block, {
     int? caret,
     required bool noteMarkers,
+    bool alternativeMarks = true,
     HomericDropCapLayout? dropCap,
     required bool hangs,
     bool masksFolds = true,
@@ -358,6 +372,7 @@ final class HomericSyntax {
       scan,
       caret: caret,
       noteMarkers: noteMarkers,
+      alternativeMarks: alternativeMarks,
       dropCap: dropCap,
     ).toList();
     final rest = <Decoration>[
@@ -395,6 +410,10 @@ final class HomericSyntax {
       // An image's source is folded into its picture.
       if (masksFolds && images)
         for (final m in scan.images) (m.start, m.end),
+      // Another version's words are folded until the caret is in them.
+      if (masksFolds && alternatives)
+        for (final m in scan.alternatives)
+          if (!_insideAlternative(caret, m.start, m.end)) (m.start, m.end),
     ];
     final all = [
       ...layer,
@@ -485,6 +504,7 @@ final class HomericSyntax {
       other.strike == strike &&
       other.dropCaps == dropCaps &&
       other.images == images &&
+      other.alternatives == alternatives &&
       other.listGlyphs == listGlyphs &&
       other.hangingLists == hangingLists &&
       other.hangingTodos == hangingTodos &&
@@ -503,6 +523,7 @@ final class HomericSyntax {
         strike,
         dropCaps,
         images,
+        alternatives,
         listGlyphs,
         hangingLists,
         hangingTodos,
@@ -771,6 +792,39 @@ List<Decoration> _withoutOverlappingHides(List<Decoration> decorations) {
   ];
 }
 
+/// Whether [caret] is inside a run of `~[version]` marks from [start] to
+/// [end]: past the first `~`, before the last `]`.
+bool _insideAlternative(int? caret, int start, int end) =>
+    caret != null && caret > start && caret < end;
+
+/// Widget-slot payload for the mark after a sentence with other versions
+/// written beside it. The host draws something small (the chosen words
+/// stay the ones that read) and can offer the versions from it; [start]
+/// is where the marks begin in [blockId]'s text, and [count] how many
+/// other versions there are.
+@immutable
+class HomericAlternativeSpec implements HomericGluedSlot {
+  const HomericAlternativeSpec({
+    required this.blockId,
+    required this.start,
+    required this.count,
+  });
+
+  final String blockId;
+  final int start;
+  final int count;
+
+  @override
+  bool operator ==(Object other) =>
+      other is HomericAlternativeSpec &&
+      other.blockId == blockId &&
+      other.start == start &&
+      other.count == count;
+
+  @override
+  int get hashCode => Object.hash(blockId, start, count);
+}
+
 /// Widget-slot payload for a footnote marker; the host looks its number up
 /// by [key] so markers renumber as footnotes come and go elsewhere.
 class HomericFootnoteSpec implements HomericGluedSlot {
@@ -929,6 +983,7 @@ Iterable<Decoration> _layerDecorations(
   HomericMarkScan scan, {
   int? caret,
   required bool noteMarkers,
+  bool alternativeMarks = true,
   HomericDropCapLayout? dropCap,
 }) sync* {
   final id = block.id;
@@ -1060,6 +1115,35 @@ Iterable<Decoration> _layerDecorations(
         alone: block.text.trim() == m.group(0),
       ),
     );
+  }
+
+  // `~[another wording]`: one slot after the sentence for all its other
+  // versions. With the caret in one, the run shows as typed, quieter
+  // than the prose.
+  if (on.alternatives) {
+    for (final set in homericAlternativeSets(block.text, scan.alternatives)) {
+      if (_insideAlternative(caret, set.start, set.end)) {
+        yield Decoration.inline(
+          id,
+          set.start,
+          set.end,
+          spec: const HomericMarkSpec(HomericMarkKind.comment),
+        );
+        continue;
+      }
+      yield markdownMarkHideReplacement(id, set.start, set.end);
+      if (alternativeMarks) {
+        yield Decoration.widget(
+          id,
+          set.start,
+          spec: HomericAlternativeSpec(
+            blockId: id,
+            start: set.start,
+            count: set.marks.length,
+          ),
+        );
+      }
+    }
   }
 
   // `[^id]: note` — the footnote's own line.

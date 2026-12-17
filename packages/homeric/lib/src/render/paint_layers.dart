@@ -260,16 +260,15 @@ final class SolidWashSpec {
   int get hashCode => Object.hash(color, inkOnly);
 
   @override
-  String toString() =>
-      'SolidWashSpec($color${inkOnly ? ', inkOnly' : ''})';
+  String toString() => 'SolidWashSpec($color${inkOnly ? ', inkOnly' : ''})';
 }
 
 /// Whether any of [layers] is an [SolidWashSpec.inkOnly] wash: the
 /// paragraph then draws its glyphs into a layer of their own, so the wash
 /// composites onto them alone.
 bool needsInkLayer(Iterable<PaintLayer> layers) => layers.any(
-      (layer) => layer.spec is SolidWashSpec &&
-          (layer.spec! as SolidWashSpec).inkOnly,
+      (layer) =>
+          layer.spec is SolidWashSpec && (layer.spec! as SolidWashSpec).inkOnly,
     );
 
 /// A reference [LayerPainter]: fills [rect] with [SolidWashSpec.color] —

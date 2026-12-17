@@ -625,17 +625,13 @@ void main() {
       const strikeOnly = HomericSyntax(markdown: false, strike: true);
       final ds = derive(r'\~~word\~~', strikeOnly);
       expect(
-          ds
-              .map((d) => d.spec)
-              .whereType<HomericMarkSpec>()
-              .map((s) => s.kind),
+          ds.map((d) => d.spec).whereType<HomericMarkSpec>().map((s) => s.kind),
           isNot(contains(HomericMarkKind.strike)));
       expect(
           ds.where(isMarkdownMarkHideDecoration).map((d) => (d.start, d.end)),
           containsAll([(0, 1), (7, 8)]));
       // Without Markdown a star is just a star: its backslash stays.
-      expect(
-          derive(r'\*star', strikeOnly).where(isMarkdownMarkHideDecoration),
+      expect(derive(r'\*star', strikeOnly).where(isMarkdownMarkHideDecoration),
           isEmpty);
     });
 

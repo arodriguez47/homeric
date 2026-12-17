@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homeric/homeric.dart';
+import 'package:homeric/writing.dart' show HomericSmartPunctuation;
 
 const _style = TextStyle(fontSize: 14);
 
@@ -1795,6 +1796,222 @@ void main() {
     expect(session.activeBlockId, trailingBlockId);
     expect(key.currentState!.focusedBlockId, trailingBlockId);
   });
+
+  testWidgets('iOS Return keeps the typing client while the next row mounts',
+      (tester) async {
+    final key = GlobalKey<HomericEditableDocumentState>();
+    final (controller, session) =
+        await _focusFirstLine(tester, 'A letter', key: key);
+    final client = session.debugDeltaCallback!;
+    tester.testTextInput.log.clear();
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    // iOS can follow the action with its delta for the same Return.
+    // A second acknowledgement may race the next batch from UIKit.
+    client([_typed('\nA letter', '\n')]);
+    client([_typed('\n', 'I')]);
+    await tester.pump();
+    await tester.pump();
+    client([_typed('\nI', ' remember')]);
+    expect(controller.document.blocks.map((b) => b.text),
+        ['A letter', 'I remember']);
+    expect(session.debugDeltaCallback, same(client));
+    final states = tester.testTextInput.log
+        .where((call) => call.method == 'TextInput.setEditingState');
+    expect(states.map((call) => (call.arguments as Map)['text']), ['\n']);
+    expect(
+      tester.testTextInput.log.map((call) => call.method),
+      isNot(contains('TextInput.clearClient')),
+    );
+    expect(
+        key.currentState!.focusedBlockId, controller.document.blocks.last.id);
+    FocusManager.instance.primaryFocus!.unfocus();
+    await tester.pump();
+    expect(session.isAttached, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS preserves both sides of Return as rows scroll offscreen',
+      (tester) async {
+    final key = GlobalKey<HomericEditableDocumentState>();
+    final (controller, session) =
+        await _focusFirstLine(tester, 'Line 0', key: key);
+    final client = session.debugDeltaCallback!;
+
+    for (var i = 0; i < 32; i++) {
+      final old = '\nLine $i';
+      await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+      if (i.isEven) {
+        client([
+          _typed(old, '.'),
+          _typed('$old.', '\n'),
+          _typed('$old.\n', 'L'),
+          _typed('$old.\nL', 'i'),
+        ]);
+        await tester.pump();
+        client([_typed('\nLi', 'ne ${i + 1}')]);
+      } else {
+        client([_typed(old, '.'), _typed('$old.', '\n')]);
+        // The keyboard sent Li before receiving the new block, then ne
+        // before the editor could acknowledge Li.
+        client([_typed('$old.\n', 'Li')]);
+        await tester.pump();
+        client([_typed('\n', 'ne')]);
+        client([_typed('\nLine', ' ${i + 1}')]);
+      }
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(session.debugDeltaCallback, same(client), reason: 'Return $i');
+      expect(controller.document.blocks.last.text, 'Line ${i + 1}');
+    }
+    expect(controller.document.blocks.map((b) => b.text),
+        [for (var i = 0; i < 32; i++) 'Line $i.', 'Line 32']);
+    expect(
+        key.currentState!.focusedBlockId, controller.document.blocks.last.id);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(session.isAttached, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS types across a punctuation rewrite and a paragraph break',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'How long..');
+    const HomericSmartPunctuation().installOn(controller);
+    final client = session.debugDeltaCallback!;
+    client([_typed('\nHow long..', '.')]);
+    expect(controller.document.blocks.single.text, 'How long…');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    // UIKit still holds three dots when Return lands. The first two
+    // letters land after the ellipsis update but before the new block.
+    client([_typed('\nHow long...', '\n')]);
+    client([_typed('\nHow long…', 'S'), _typed('\nHow long…S', 'h')]);
+    client([_typed('\n', 'e')]);
+    client([_typed('\nShe', ' wrote')]);
+    await tester.pump();
+    expect(controller.document.blocks.map((b) => b.text),
+        ['How long…', 'She wrote']);
+    client([_typed('\nShe wrote', '-')]);
+    client([_typed('\nShe wrote-', '-')]);
+    client([_typed('\nShe wrote--', 'yes')]);
+    expect(controller.document.blocks.last.text, 'She wrote—yes');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS joins once even with the first letters in the same batch',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'Dawn.');
+    final client = session.debugDeltaCallback!;
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    client([_typed('\nDawn.', '\n')]);
+    await tester.pump();
+    await tester.pump();
+    client([..._backspace('\n'), _typed('', ' ')]);
+    client([_typed(' ', 'A')]);
+    client([_typed('\nDawn. ', ' '), _typed('\nDawn.  ', 'c')]);
+    client([_typed('\nDawn. A', 'old morning.')]);
+    expect(controller.document.blocks.single.text, 'Dawn. A cold morning.');
+    await tester.pump();
+    await tester.pump();
+    expect(session.debugDeltaCallback, same(client));
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    client([
+      _typed('\nDawn. A cold morning.', '\n'),
+      _typed('\nDawn. A cold morning.\n', '\n')
+    ]);
+    client([
+      ..._backspace('\nDawn. A cold morning.\n\n'),
+      _typed('\nDawn. A cold morning.\n', 'Light.')
+    ]);
+    await tester.pump();
+    expect(controller.document.blocks.map((b) => b.text),
+        ['Dawn. A cold morning.', 'Light.']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS batches keep typing rules without echoing ordinary keys',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'Wait.');
+    const HomericSmartPunctuation().installOn(controller);
+    final client = session.debugDeltaCallback!;
+    tester.testTextInput.log.clear();
+    client([_typed('\nWait.', '.'), _typed('\nWait..', '.')]);
+    expect(controller.document.blocks.single.text, 'Wait…');
+    client([_typed('\nWait…', ' '), _typed('\nWait… ', 'I')]);
+    client([_typed('\nWait… I', "'"), _typed("\nWait… I'", 'm')]);
+    expect(controller.document.blocks.single.text, 'Wait… I’m');
+    final states = tester.testTextInput.log
+        .where((call) => call.method == 'TextInput.setEditingState');
+    expect(states.map((call) => (call.arguments as Map)['text']),
+        ['\nWait…', '\nWait… I’m']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS Return replaces a selection and preserves the suffix',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'A sea song');
+    final doc = controller.document;
+    controller.setSelection(HomericSelection(
+      anchor: doc.positionAt(0, 1),
+      head: doc.positionAt(0, 6),
+    ));
+    final client = session.debugDeltaCallback!;
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    client([
+      TextEditingDeltaReplacement(
+        oldText: '\nA sea song',
+        replacedRange: const TextRange(start: 2, end: 7),
+        replacementText: '\n',
+        selection: const TextSelection.collapsed(offset: 3),
+        composing: TextRange.empty,
+      ),
+      _typed('\nA\nsong', '\n', at: 3),
+      _typed('\nA\n\nsong', 'New ', at: 4),
+    ]);
+    await tester.pump();
+    await tester.pump();
+    expect(
+        controller.document.blocks.map((b) => b.text), ['A', '', 'New song']);
+    expect(session.debugDeltaCallback, same(client));
+    // After a caret move, no event from the old paragraph may be replayed.
+    controller.setSelection(
+        HomericSelection.collapsed(controller.document.positionAt(2, 0)));
+    client([_typed('\nA\n\nNew song', 'bad', at: 8)]);
+    expect(controller.document.blocks.last.text, 'New song');
+    client([_typed('\nNew song', 'A ', at: 1)]);
+    expect(controller.document.blocks.last.text, 'A New song');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS Return cannot steal focus back after a blur',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'End');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    session.debugDeltaCallback!([_typed('\nEnd', '\n')]);
+    session.blur();
+    await tester.pump();
+    await tester.pump();
+    expect(controller.document.blocks.map((b) => b.text), ['End', '']);
+    expect(session.isAttached, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iOS typing can follow an action-only Return before its reply',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'End');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    session.debugDeltaCallback!([_typed('\nEnd', 'B')]);
+    await tester.pump();
+    expect(controller.document.blocks.map((b) => b.text), ['End', 'B']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('an iOS action without a text event expires with its client',
+      (tester) async {
+    final (controller, session) = await _focusFirstLine(tester, 'One');
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(controller.document.blocks.map((b) => b.text), ['One', '']);
+    await _sendTextInputAction(tester.binding, 1, 'TextInputAction.newline');
+    session.blur();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(controller.document.blocks.map((b) => b.text), ['One', '']);
+    expect(session.isAttached, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('two immediate newline actions survive pending-row settlement',
       (tester) async {
@@ -5563,6 +5780,51 @@ void _expectSelectionHead(
   expect((resolved as InlinePosition).block.id, blockId);
   expect(resolved.offset, offset);
 }
+
+Future<(HomericEditorController, HomericTextInputSession)> _focusFirstLine(
+  WidgetTester tester,
+  String line, {
+  GlobalKey<HomericEditableDocumentState>? key,
+}) async {
+  TextInputConnection.debugResetId();
+  final doc = _document([line]);
+  final controller = HomericEditorController(document: doc);
+  final session = HomericTextInputSession(controller: controller);
+  addTearDown(session.dispose);
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(_editableDocument(controller, session, key: key));
+  await tester.pump();
+  await tester.tap(find.byKey(const ValueKey('homeric-editable-block-0')));
+  await tester.pump();
+  controller
+      .setSelection(HomericSelection.collapsed(doc.positionAt(0, line.length)));
+  return (controller, session);
+}
+
+List<TextEditingDelta> _backspace(String text) => [
+      TextEditingDeltaNonTextUpdate(
+        oldText: text,
+        selection: TextSelection(
+            baseOffset: text.length - 1, extentOffset: text.length),
+        composing: TextRange.empty,
+      ),
+      TextEditingDeltaDeletion(
+        oldText: text,
+        deletedRange: TextRange(start: text.length - 1, end: text.length),
+        selection: TextSelection.collapsed(offset: text.length - 1),
+        composing: TextRange.empty,
+      ),
+    ];
+
+TextEditingDelta _typed(String old, String text, {int? at}) =>
+    TextEditingDeltaInsertion(
+      oldText: old,
+      textInserted: text,
+      insertionOffset: at ?? old.length,
+      selection:
+          TextSelection.collapsed(offset: (at ?? old.length) + text.length),
+      composing: TextRange.empty,
+    );
 
 Future<void> _expectBreakRetargetsAndAcceptsDelta(
   WidgetTester tester, {

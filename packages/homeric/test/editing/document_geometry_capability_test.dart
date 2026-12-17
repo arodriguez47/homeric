@@ -86,6 +86,28 @@ void main() {
     expect(caret!.isFinite, isTrue);
   });
 
+  testWidgets('a point in wrapped text maps to its canonical position',
+      (tester) async {
+    final harness = _Harness(_document([
+      'North',
+      'South',
+      'one two three four five six seven eight nine ten eleven twelve',
+    ]));
+    await harness.pump(tester, width: 240);
+    final geometry = harness.state.documentGeometry;
+    final block = geometry.block('block-2')!;
+    final caret = block.caretRect(35)!;
+    expect(caret.top, greaterThan(block.caretRect(0)!.top));
+    final point = block.globalOrigin! + caret.centerLeft;
+    final hit = geometry.positionForGlobalPoint(point)!;
+    expect(hit.blockId, 'block-2');
+    expect(hit.offset, 35);
+    expect(geometry.positionForGlobalPoint(Offset.infinite), isNull);
+    harness.width.value = 400;
+    await tester.pump();
+    expect(geometry.positionForGlobalPoint(point), isNull);
+  });
+
   testWidgets('queries outside the block or document fail closed',
       (tester) async {
     final harness = _Harness(_document(['abc', 'def']));

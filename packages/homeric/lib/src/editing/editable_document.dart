@@ -1696,6 +1696,58 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
         : _selectionHosts[blockId]?.activeCaretGeometry();
   }
 
+  /// Keep a visible editing caret in view across a host resize.
+  ///
+  /// Call before layout, while the previous viewport is still available.
+  /// An offscreen caret belongs to a reader who scrolled away. Typewriter
+  /// mode already maintains its own anchor.
+  void preserveVisibleCaret() {
+    if (widget.typewriterFocus ||
+        !hasEditingFocus ||
+        !widget.inputSession.isAttached ||
+        widget.controller.selection?.isCollapsed != true ||
+        !_scrollController.hasClients ||
+        _scrollController.position.isScrollingNotifier.value) {
+      return;
+    }
+    final rect = activeCaretGeometry?.globalRect;
+    final view = context.findRenderObject();
+    if (rect == null ||
+        !rect.isFinite ||
+        view is! RenderBox ||
+        !view.attached ||
+        !view.hasSize ||
+        !(Offset.zero & view.size).contains(view.globalToLocal(rect.center))) {
+      return;
+    }
+
+    // Rows report new heights after layout. A correction above the top
+    // row can scroll again on the following frame. Let it finish before
+    // revealing the line, without chasing a continuously changing layout.
+    final generation = ++_typewriterFocusGeneration;
+    void settle(int frame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            generation != _typewriterFocusGeneration ||
+            !hasEditingFocus ||
+            !widget.inputSession.isAttached ||
+            _writerScrolled ||
+            !_scrollController.hasClients ||
+            _scrollController.position.isScrollingNotifier.value) {
+          return;
+        }
+        if (frame == 0 || (_anchorCorrectionScheduled && frame < 3)) {
+          settle(frame + 1);
+          return;
+        }
+        _applyTypewriterFocus();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    settle(0);
+  }
+
   /// Current platform touch-selection policy for this document.
   HomericResolvedTouchSelectionConfiguration?
       get resolvedTouchSelectionConfiguration =>

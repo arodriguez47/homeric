@@ -5597,6 +5597,85 @@ void main() {
     expect(viewport.contains(caret.center), isTrue);
   });
 
+  testWidgets('a visible caret follows reflow unless the writer scrolled away',
+      (tester) async {
+    final doc = _document(
+      List<String>.generate(
+          36, (i) => 'Line $i. The last of the fishing boats came in.'),
+    );
+    final controller = HomericEditorController(
+      document: doc,
+      selection: HomericSelection.collapsed(doc.positionAt(0, 0)),
+    );
+    final session = HomericTextInputSession(controller: controller);
+    final key = GlobalKey<HomericEditableDocumentState>();
+    final room = ValueNotifier(const Size(300, 350));
+    addTearDown(room.dispose);
+    addTearDown(session.dispose);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_withOverlay(Center(
+      child: ValueListenableBuilder<Size>(
+        valueListenable: room,
+        builder: (_, size, child) =>
+            SizedBox.fromSize(size: size, child: child),
+        child: HomericEditableDocument.builder(
+          key: key,
+          controller: controller,
+          inputSession: session,
+          blockBuilder: (context, block, focusNode) => HomericEditableParagraph(
+            controller: controller,
+            inputSession: session,
+            blockId: block.id,
+            focusNode: focusNode,
+            resolveStyle: (_) => _style,
+          ),
+        ),
+      ),
+    )));
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await settle();
+    final first = find.byKey(const ValueKey('homeric-editable-block-0'));
+    await tester.tapAt(tester.getTopLeft(first) + const Offset(16, 7));
+    await tester.pump();
+    final at = HomericSelection.collapsed(doc.positionAt(22, 19));
+    controller.setSelection(at);
+    await settle();
+    final state = key.currentState!;
+    final docView = find.byKey(key);
+    final scroll = tester
+        .state<ScrollableState>(
+          find.descendant(of: docView, matching: find.byType(Scrollable)),
+        )
+        .position;
+    void visible() {
+      final cursor = state.activeCaretGeometry!.globalRect;
+      final view = tester.getRect(docView);
+      expect(cursor.top, greaterThanOrEqualTo(view.top - 0.5));
+      expect(cursor.bottom, lessThanOrEqualTo(view.bottom + 0.5));
+      expect(controller.selection, at);
+    }
+
+    visible();
+    for (final size in [const Size(652, 80), const Size(300, 250)]) {
+      state.preserveVisibleCaret();
+      room.value = size;
+      await settle();
+      visible();
+    }
+    scroll.jumpTo(0);
+    await settle();
+    state.preserveVisibleCaret();
+    room.value = const Size(300, 90);
+    await settle();
+    expect(scroll.pixels, 0);
+    expect(controller.selection, at);
+  });
+
   testWidgets('layout-only changes never pull back a caret the user left',
       (tester) async {
     final document = _document(

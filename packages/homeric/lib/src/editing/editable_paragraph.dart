@@ -311,6 +311,7 @@ class HomericEditableParagraph extends StatefulWidget {
     this.composingColor,
     this.caretWidth = 1.5,
     this.caretHeight,
+    this.caretMetrics,
     this.clipboard = const SystemHomericClipboard(),
     this.pastePolicy = HomericPastePolicy.expandBlocks,
     this.onHostEvent,
@@ -439,6 +440,15 @@ class HomericEditableParagraph extends StatefulWidget {
   /// Geometry the editor reports (`caretRect`, the IME caret, scrolling
   /// into view) keeps the full line box.
   final double? caretHeight;
+
+  /// Optional painted extents above and below the baseline, in logical
+  /// pixels. The style is the visible run at the caret (the base style
+  /// when empty). Return null to use [caretHeight]. Neither option changes
+  /// hit testing, text input geometry, selection, or scroll anchoring.
+  final ({double ascent, double descent})? Function(
+    TextStyle style,
+    TextScaler scaler,
+  )? caretMetrics;
 
   /// Injectable plain-text clipboard boundary.
   final HomericClipboardAdapter clipboard;
@@ -1493,7 +1503,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
           if (caret != null)
             Positioned.fromRect(
               key: ValueKey<String>('homeric-caret-${widget.blockId}'),
-              rect: _paintedCaretRect(caret),
+              rect: _paintedCaretRect(caret, geometry, localSelection),
               child: ValueListenableBuilder<bool>(
                 valueListenable: _caretVisibility,
                 builder: (_, visible, __) => IgnorePointer(
@@ -1508,7 +1518,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
               key: ValueKey<String>(
                 'homeric-floating-caret-${widget.blockId}',
               ),
-              rect: _paintedCaretRect(floatingCaret),
+              rect: _paintedCaretRect(floatingCaret, geometry, localSelection),
               child: IgnorePointer(
                 child: ColoredBox(color: caretColor),
               ),
@@ -5003,9 +5013,31 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     _relocate(hit.position, hit.position, affinity: hit.affinity);
   }
 
-  /// The rect the caret paints in for the line box [caret]: caretWidth
-  /// wide, and caretHeight tall when one is set, centred on the line.
-  Rect _paintedCaretRect(Rect caret) {
+  /// Fit the stroke inside the line without moving its insertion point.
+  Rect _paintedCaretRect(
+      Rect caret, ParagraphGeometry geometry, BlockTextSelection? selection) {
+    final resolve = widget.caretMetrics;
+    if (resolve != null && selection != null) {
+      final floating = _floatingCursorCandidate;
+      final offset = DocOffset(floating?.offset ?? selection.head);
+      final assoc = _assoc(floating?.affinity ?? selection.affinity);
+      final run = geometry.caretTypography(offset, assoc: assoc);
+      final metrics = resolve(run.style, run.scaler);
+      if (metrics != null) {
+        assert(metrics.ascent > 0 && metrics.descent >= 0);
+        // A floating cursor follows the finger away from its target line.
+        final dy = floating == null
+            ? 0.0
+            : caret.top - geometry.caretRect(offset, assoc: assoc).value.top;
+        final baseline = run.baseline + dy;
+        final top = math.max(caret.top, baseline - metrics.ascent);
+        final bottom = math.min(caret.bottom, baseline + metrics.descent);
+        if (bottom > top) {
+          return Rect.fromLTWH(caret.left - widget.caretWidth / 2, top,
+              widget.caretWidth, bottom - top);
+        }
+      }
+    }
     final height = math.min(widget.caretHeight ?? caret.height, caret.height);
     return Rect.fromLTWH(
       caret.left - widget.caretWidth / 2,

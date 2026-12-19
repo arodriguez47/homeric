@@ -1744,3 +1744,9 @@ When a keyboard changes the space available for writing, call `preserveVisibleCa
 After a width change, measured paragraph heights can move the scroll anchor one frame after the first layout. Revealing the caret too early let that second adjustment push the last line above the screen. Let the queued height corrections settle before revealing it. On a phone, rotate with the keyboard up and check the whole line *before* typing. A keystroke can hide the bug by triggering another reveal.
 
 An explicit jump back to a draft changes the scroll offset one frame before the caret paints at that offset. If the keyboard shrinks the viewport in that frame, the old rectangle still looks offscreen. Recheck the requested line after the jump, only while the selection and scroll position still match.
+
+## Engineer — 2026-12-19 — Fit the painted caret to the visible text
+
+A line box includes the space between lines. Size the visible stroke from the resolved font, text scale and alphabetic baseline. Keep the full line geometry for input, selection and scrolling. At a soft wrap, use the same affinity for the baseline, run and insertion point. A folded, empty heading needs its heading style before the first letter.
+
+In Tayar, adding a LayoutBuilder only when a paragraph became a heading replaced the editor and lost the caret for a frame. Keep the editable paragraph under a stable parent. Check the first frame after typing the heading prefix, entering the first letter and deleting it.

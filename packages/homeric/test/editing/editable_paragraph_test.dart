@@ -710,6 +710,7 @@ void main() {
               focusNode: focusNode,
               textScaler: scaler,
               resolveStyle: (_) => _style,
+              caretMetrics: (style, _) => (ascent: 7.0, descent: 2.0),
             ),
           );
         }),
@@ -717,6 +718,7 @@ void main() {
     ));
     focusNode.requestFocus();
     await tester.pump();
+    final rest = tester.getRect(find.byKey(const ValueKey('homeric-caret-b')));
     final callback = session.debugFloatingCursorCallback!;
     callback(RawFloatingCursorPoint(
       state: FloatingCursorDragState.Start,
@@ -724,11 +726,13 @@ void main() {
     ));
     callback(RawFloatingCursorPoint(
       state: FloatingCursorDragState.Update,
-      offset: const Offset(60, 0),
+      offset: const Offset(60, 3),
     ));
     await tester.pump();
-    expect(
-        find.byKey(const ValueKey('homeric-floating-caret-b')), findsOneWidget);
+    final floating =
+        tester.getRect(find.byKey(const ValueKey('homeric-floating-caret-b')));
+    expect(floating.height, 9);
+    expect(floating.top, closeTo(rest.top + 3, 0.01));
 
     rebuild(() => scaler = const TextScaler.linear(1.5));
     await tester.pump();
@@ -3487,6 +3491,89 @@ void main() {
     await tester.pump();
     expect(controller.document.blocks.single.text, '- item');
     expect(before.hasFocus, isTrue);
+  });
+
+  group('caretMetrics', () {
+    testWidgets(
+        'paints from the baseline without shrinking the line or input rect',
+        (tester) async {
+      final controller = HomericEditorController(document: _document('body'));
+      final session = HomericTextInputSession(controller: controller);
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_harness(HomericEditableParagraph(
+        controller: controller,
+        inputSession: session,
+        blockId: 'b',
+        focusNode: focus,
+        resolveStyle: (_) => _style,
+        paragraphSpec: const BlockParagraphSpec(lineHeight: 2),
+        textScaler: const TextScaler.linear(1.5),
+        caretMetrics: (style, scaler) =>
+            (ascent: scaler.scale(style.fontSize!) / 2, descent: 2.0),
+      )));
+      controller.setSelection(const HomericSelection.collapsed(1));
+      focus.requestFocus();
+      await tester.pump();
+      final paragraph = find.byType(HomericParagraph);
+      final geometry = ParagraphGeometry(
+        tester.renderObject<RenderHomericParagraph>(paragraph),
+      );
+      final line = geometry.caretRect(const DocOffset(0)).value;
+      final baseline = geometry.baselineAt(const DocOffset(0)).value!;
+      final painted = tester
+          .getRect(find.byKey(const ValueKey('homeric-caret-b')))
+          .shift(-tester.getTopLeft(paragraph));
+      expect(line.height, closeTo(42, 0.5));
+      expect(painted.center.dx, closeTo(line.left, 0.01));
+      expect(painted.width, 1.5);
+      expect(painted.top, closeTo(baseline - 10.5, 0.01));
+      expect(painted.bottom, closeTo(baseline + 2, 0.01));
+    });
+
+    testWidgets('the two sides of a soft wrap use their own run and line',
+        (tester) async {
+      final document = _document('abc def');
+      final controller = HomericEditorController(document: document);
+      final session = HomericTextInputSession(controller: controller);
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_harness(
+          HomericEditableParagraph(
+            controller: controller,
+            inputSession: session,
+            blockId: 'b',
+            focusNode: focus,
+            deriveDecorations: (_) => [Decoration.inline('b', 4, 7)],
+            resolveStyle: (run) => TextStyle(
+              fontSize: run.decorations.isEmpty ? 14 : 22,
+              height: 1.5,
+            ),
+            caretMetrics: (style, _) =>
+                (ascent: style.fontSize! / 2, descent: 1.0),
+          ),
+          width: 70));
+      focus.requestFocus();
+      Future<Rect> at(HomericCaretAffinity affinity) async {
+        controller.setSelection(HomericSelection.collapsed(
+          document.positionAt(0, 4),
+          affinity: affinity,
+        ));
+        await tester.pump();
+        return tester.getRect(find.byKey(const ValueKey('homeric-caret-b')));
+      }
+
+      final previous = await at(HomericCaretAffinity.upstream);
+      final next = await at(HomericCaretAffinity.downstream);
+      expect(previous.height, closeTo(8, 0.01));
+      expect(next.height, closeTo(12, 0.01));
+      expect(previous.bottom, lessThan(next.top));
+      expect(previous.left, greaterThan(next.left));
+    });
   });
 
   group('caretHeight', () {

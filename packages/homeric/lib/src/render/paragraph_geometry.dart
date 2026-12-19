@@ -65,12 +65,13 @@ library;
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart'
-    show Offset, Rect, TextAlign, TextDirection;
+    show Offset, Rect, TextAlign, TextDirection, TextScaler, TextStyle;
+import 'package:meta/meta.dart' show internal;
 
 import '../model/selection.dart' show HomericCaretAffinity;
 import '../view/view_map.dart';
 import 'homeric_paragraph.dart';
-import 'paragraph_source.dart' show ParagraphDirection;
+import 'paragraph_source.dart' show ParagraphDirection, TextSegment;
 
 /// A document-content offset, block-local, in `[0, docLength]` — never a
 /// view-text offset. See the library documentation for why this is a
@@ -561,6 +562,52 @@ class ParagraphGeometry {
       viewOffset <= _viewText.length &&
       _viewText.codeUnitAt(viewOffset - 1) == 0x0A;
 
+  /// The resolved run and alphabetic baseline beside the insertion point.
+  /// Only the painted stroke needs this. A wrap has two possible lines
+  /// at one offset, so use the same side as the caret's x position.
+  @internal
+  ({TextStyle style, TextScaler scaler, double baseline}) caretTypography(
+    DocOffset doc, {
+    required int assoc,
+  }) {
+    _checkNotStale();
+    _checkOffset(doc);
+    final base = _render.baseStyle ?? const TextStyle();
+    final scaler = _render.textScaler;
+    if (_viewText.isEmpty || _paragraph.numberOfLines == 0) {
+      return (
+        style: base,
+        scaler: scaler,
+        baseline: _render.preferredLineBaseline
+      );
+    }
+    final view = _viewMap.docToView(doc.value, assoc: assoc);
+    final (anchor, _) = _caretAnchor(view, assoc);
+    final index = anchor < _viewText.length ? anchor : _viewText.length - 1;
+    final line = _paragraph.getLineNumberAt(index);
+    final metrics = line == null ? null : _paragraph.getLineMetricsAt(line);
+
+    // Segments cover view text contiguously. Do not walk a whole block's
+    // marks, or resolve its styles again, on each keystroke.
+    final segments = _render.source.segments;
+    var lo = 0;
+    var hi = segments.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (segments[mid].viewEnd <= index) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    final run = segments[lo];
+    return (
+      style: run is TextSegment<TextStyle> ? base.merge(run.style) : base,
+      scaler: scaler,
+      baseline: metrics?.baseline ?? _render.preferredLineBaseline,
+    );
+  }
+
   /// GlyphInfo-based caret placement, mirroring `TextPainter.
   /// _computeCaretMetrics` (provenance in the library doc comment): anchor
   /// to the leading edge of the grapheme at [viewOffset] for a downstream
@@ -568,13 +615,15 @@ class ParagraphGeometry {
   /// upstream-like one — except at the very start of the text or right
   /// after a hard line break, which always anchor downstream (there is no
   /// "previous" grapheme on this line to trail).
+  (int, bool) _caretAnchor(int viewOffset, int assoc) => switch (viewOffset) {
+        0 => (0, true),
+        _ when assoc >= 0 => (viewOffset, true),
+        _ when _isNewlineBefore(viewOffset) => (viewOffset, true),
+        _ => (viewOffset - 1, false),
+      };
+
   _CaretMetrics _caretMetrics(int viewOffset, int assoc) {
-    final (int anchorOffset, bool leading) = switch (viewOffset) {
-      0 => (0, true),
-      _ when assoc >= 0 => (viewOffset, true),
-      _ when _isNewlineBefore(viewOffset) => (viewOffset, true),
-      _ => (viewOffset - 1, false),
-    };
+    final (anchorOffset, leading) = _caretAnchor(viewOffset, assoc);
     return _caretMetricsAt(anchorOffset, leading);
   }
 

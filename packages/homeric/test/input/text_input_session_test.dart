@@ -1297,6 +1297,41 @@ void main() {
       controller.dispose();
     });
 
+    test('input reopened by a boundary Backspace hears the joined row',
+        () async {
+      final document = _documents(<String>['left', '']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection.collapsed(document.positionAt(1, 0)),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      // The host joins the rows, then focus reopens input on the survivor.
+      final delegate = _JoiningDelegate(controller, session);
+      session.attach(blockId: 'b', commandDelegate: delegate);
+      calls.clear();
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        _delta(
+          oldText: '\n',
+          deltaText: '',
+          start: 0,
+          end: 1,
+          selectionBase: 0,
+          selectionExtent: 0,
+        ),
+      ]);
+
+      expect(controller.document.blocks.map((b) => b.text), <String>['left']);
+      expect(
+        (_editingStateCalls(calls).last.arguments as Map)['text'],
+        '\nleft',
+        reason: 'the reopened connection is told what it holds',
+      );
+
+      session.dispose();
+      controller.dispose();
+    });
+
     test('batched keys replace a selection across paragraphs', () async {
       // iOS can deliver two keystrokes in one message while a selection
       // spans blocks. Both keys type over the whole selection.
@@ -1387,6 +1422,111 @@ void main() {
       controller.dispose();
       return result;
     }
+
+    for (final reopening in [false, true]) {
+      test(
+          'the keyboard hears only the value after the last batched key'
+          '${reopening ? ' when focus reopens input' : ''}', () async {
+        final document = _documents(<String>['first', 'second']);
+        final controller = HomericEditorController(
+          document: document,
+          selection: HomericSelection(
+            anchor: document.positionAt(0, 2),
+            head: document.positionAt(1, 3),
+          ),
+        );
+        final session = HomericTextInputSession(controller: controller);
+        final host = _FakeCommandDelegate();
+        // The document host moves input to the surviving row as the first
+        // key lands: by retargeting, or by focus reopening it.
+        final reopen = reopening;
+        controller.addListener(() {
+          if (controller.activeBlockId != 'a') return;
+          if (reopen) {
+            session.attach(blockId: 'a', commandDelegate: host);
+          } else {
+            session.retarget(blockId: 'a', commandDelegate: host);
+          }
+        });
+        session.attach(blockId: 'b', commandDelegate: host);
+        final state = _editingStateCalls(calls).last.arguments as Map;
+        final text = state['text'] as String;
+        final caret = state['selectionExtent'] as int;
+        calls.clear();
+
+        await _sendDeltas(binding, 1, <Map<String, Object?>>[
+          _delta(
+            oldText: text,
+            deltaText: 'X',
+            start: caret,
+            end: caret,
+            selectionBase: caret + 1,
+            selectionExtent: caret + 1,
+          ),
+          _delta(
+            oldText: text.replaceRange(caret, caret, 'X'),
+            deltaText: 'Y',
+            start: caret + 1,
+            end: caret + 1,
+            selectionBase: caret + 2,
+            selectionExtent: caret + 2,
+          ),
+        ]);
+
+        expect(controller.document.blocks.single.text, 'fiXYond');
+        final sent = _editingStateCalls(calls);
+        expect(sent, hasLength(1));
+        expect((sent.single.arguments as Map)['text'], endsWith('fiXYond'));
+
+        session.dispose();
+        controller.dispose();
+      });
+    }
+
+    test('input reopened by a later batched key hears the last value',
+        () async {
+      final document = _documents(<String>['first', 'second']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(0, 2),
+          head: document.positionAt(1, 3),
+        ),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      final host = _FakeCommandDelegate();
+      controller.addListener(() {
+        if (controller.activeBlockId != 'a') return;
+        // A new command host takes the row once the second key lands.
+        if (controller.document.blocks.first.text.contains('Y')) {
+          session.attach(blockId: 'a', commandDelegate: _FakeCommandDelegate());
+        }
+      });
+      session.attach(blockId: 'b', commandDelegate: host);
+      final state = _editingStateCalls(calls).last.arguments as Map;
+      final text = state['text'] as String;
+      final caret = state['selectionExtent'] as int;
+      calls.clear();
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        for (final (i, key) in ['X', 'Y', 'Z'].indexed)
+          _delta(
+            oldText: text.replaceRange(caret, caret, 'XYZ'.substring(0, i)),
+            deltaText: key,
+            start: caret + i,
+            end: caret + i,
+            selectionBase: caret + i + 1,
+            selectionExtent: caret + i + 1,
+          ),
+      ]);
+
+      final last = _editingStateCalls(calls).last.arguments as Map;
+      expect(last['text'], endsWith(controller.document.blocks.single.text));
+      expect(controller.document.blocks.single.text, startsWith('fiXY'));
+
+      session.dispose();
+      controller.dispose();
+    });
 
     test('a key that repeats the next letter replaces the selection', () async {
       expect(await typeOverSelection(['o']), 'fioond');
@@ -1729,4 +1869,27 @@ final class _FakeCommandDelegate implements HomericTextInputCommandDelegate {
 
   @override
   void cancelTransientInput() => transientCancelCount++;
+}
+
+/// Joins the caret's row into the one above on Backspace, as the document
+/// host does, then reopens input on the joined row.
+final class _JoiningDelegate extends _FakeCommandDelegate {
+  _JoiningDelegate(this.controller, this.session);
+
+  final HomericEditorController controller;
+  final HomericTextInputSession session;
+
+  @override
+  Object? invoke(Intent intent) {
+    super.invoke(intent);
+    if (intent is! DeleteCharacterIntent || intent.forward) return null;
+    final document = controller.document;
+    controller.setSelection(HomericSelection(
+      anchor: document.positionAt(0, document.blocks.first.text.length),
+      head: document.positionAt(1, 0),
+    ));
+    if (!controller.replaceSelectionStructurally('')) return false;
+    session.attach(blockId: controller.activeBlockId!, commandDelegate: this);
+    return true;
+  }
 }

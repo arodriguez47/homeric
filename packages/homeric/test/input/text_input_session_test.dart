@@ -1483,6 +1483,51 @@ void main() {
       });
     }
 
+    test('input reopened by a later batched key hears the last value',
+        () async {
+      final document = _documents(<String>['first', 'second']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(0, 2),
+          head: document.positionAt(1, 3),
+        ),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      final host = _FakeCommandDelegate();
+      controller.addListener(() {
+        if (controller.activeBlockId != 'a') return;
+        // A new command host takes the row once the second key lands.
+        if (controller.document.blocks.first.text.contains('Y')) {
+          session.attach(blockId: 'a', commandDelegate: _FakeCommandDelegate());
+        }
+      });
+      session.attach(blockId: 'b', commandDelegate: host);
+      final state = _editingStateCalls(calls).last.arguments as Map;
+      final text = state['text'] as String;
+      final caret = state['selectionExtent'] as int;
+      calls.clear();
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        for (final (i, key) in ['X', 'Y', 'Z'].indexed)
+          _delta(
+            oldText: text.replaceRange(caret, caret, 'XYZ'.substring(0, i)),
+            deltaText: key,
+            start: caret + i,
+            end: caret + i,
+            selectionBase: caret + i + 1,
+            selectionExtent: caret + i + 1,
+          ),
+      ]);
+
+      final last = _editingStateCalls(calls).last.arguments as Map;
+      expect(last['text'], endsWith(controller.document.blocks.single.text));
+      expect(controller.document.blocks.single.text, startsWith('fiXY'));
+
+      session.dispose();
+      controller.dispose();
+    });
+
     test('a key that repeats the next letter replaces the selection', () async {
       expect(await typeOverSelection(['o']), 'fioond');
       expect(await typeOverSelection(['o', 'n']), 'fionond');

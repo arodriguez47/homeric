@@ -906,7 +906,9 @@ final class HomericTextInputSession extends ChangeNotifier {
       _applyingQueuedInput = false;
       _typingOverSelection = false;
     }
-    if (_disposed || batchEpoch != _currentEpoch || !isAttached) return;
+    // Whichever connection is open now hears the batch's last value,
+    // even one a later key's listener opened.
+    if (_disposed || !isAttached) return;
     if (!changed) {
       _syncCanonical(force: true);
       return;

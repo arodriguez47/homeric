@@ -1297,6 +1297,51 @@ void main() {
       controller.dispose();
     });
 
+    test('batched keys replace a selection across paragraphs', () async {
+      // iOS can deliver two keystrokes in one message while a selection
+      // spans blocks. Both keys type over the whole selection.
+      final document = _documents(<String>['first', 'second']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(0, 2),
+          head: document.positionAt(1, 3),
+        ),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      session.attach(blockId: 'b', commandDelegate: _FakeCommandDelegate());
+      final state = _editingStateCalls(calls).last.arguments as Map;
+      final text = state['text'] as String;
+      final caret = state['selectionExtent'] as int;
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        _delta(
+          oldText: text,
+          deltaText: 'X',
+          start: caret,
+          end: caret,
+          selectionBase: caret + 1,
+          selectionExtent: caret + 1,
+        ),
+        _delta(
+          oldText: text.replaceRange(caret, caret, 'X'),
+          deltaText: 'Y',
+          start: caret + 1,
+          end: caret + 1,
+          selectionBase: caret + 2,
+          selectionExtent: caret + 2,
+        ),
+      ]);
+
+      expect(
+        controller.document.blocks.map((block) => block.text),
+        <String>['fiXYond'],
+      );
+
+      session.dispose();
+      controller.dispose();
+    });
+
     test('ordinary deltas map through the sentinel offset', () async {
       final document = _document('ab');
       final controller = HomericEditorController(

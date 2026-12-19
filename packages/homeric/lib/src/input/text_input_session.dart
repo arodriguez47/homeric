@@ -588,7 +588,10 @@ final class HomericTextInputSession extends ChangeNotifier {
       // iOS can batch several keystrokes into one message. A typing
       // rule must see the same keys it sees on a quieter run loop.
       // Keep IME edits, replacements and dictation on the batch path.
+      // A selection across paragraphs is replaced as one document edit
+      // below; the shadow only shows its head block's caret.
       if (deltas.length > 1 &&
+          !_selectionSpansBlocks(blockId) &&
           deltas.every((d) =>
               d is TextEditingDeltaInsertion && d.textInserted.length == 1)) {
         final values = [initial];

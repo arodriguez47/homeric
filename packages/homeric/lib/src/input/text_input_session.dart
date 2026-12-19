@@ -248,7 +248,8 @@ final class HomericTextInputSession extends ChangeNotifier {
     _geometryLease = resolvedGeometryOwner == null
         ? null
         : HomericTextInputGeometryLease._();
-    connection.setEditingState(value);
+    // A focused row reopening input mid-batch hears the batch's last value.
+    if (!_applyingQueuedInput) connection.setEditingState(value);
     connection.show();
     notifyListeners();
     return true;

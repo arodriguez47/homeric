@@ -1388,6 +1388,58 @@ void main() {
       return result;
     }
 
+    test('the keyboard hears only the value after the last batched key',
+        () async {
+      final document = _documents(<String>['first', 'second']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(0, 2),
+          head: document.positionAt(1, 3),
+        ),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      final host = _FakeCommandDelegate();
+      // The document host retargets the session as the first key lands.
+      controller.addListener(() {
+        if (controller.activeBlockId == 'a') {
+          session.retarget(blockId: 'a', commandDelegate: host);
+        }
+      });
+      session.attach(blockId: 'b', commandDelegate: host);
+      final state = _editingStateCalls(calls).last.arguments as Map;
+      final text = state['text'] as String;
+      final caret = state['selectionExtent'] as int;
+      calls.clear();
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        _delta(
+          oldText: text,
+          deltaText: 'X',
+          start: caret,
+          end: caret,
+          selectionBase: caret + 1,
+          selectionExtent: caret + 1,
+        ),
+        _delta(
+          oldText: text.replaceRange(caret, caret, 'X'),
+          deltaText: 'Y',
+          start: caret + 1,
+          end: caret + 1,
+          selectionBase: caret + 2,
+          selectionExtent: caret + 2,
+        ),
+      ]);
+
+      expect(controller.document.blocks.single.text, 'fiXYond');
+      final sent = _editingStateCalls(calls);
+      expect(sent, hasLength(1));
+      expect((sent.single.arguments as Map)['text'], endsWith('fiXYond'));
+
+      session.dispose();
+      controller.dispose();
+    });
+
     test('a key that repeats the next letter replaces the selection', () async {
       expect(await typeOverSelection(['o']), 'fioond');
       expect(await typeOverSelection(['o', 'n']), 'fionond');

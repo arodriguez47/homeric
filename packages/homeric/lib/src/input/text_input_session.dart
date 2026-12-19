@@ -598,7 +598,7 @@ final class HomericTextInputSession extends ChangeNotifier {
           // across paragraphs: the first key replaces the selection,
           // and the rest are typed at the caret, each through the rules.
           if (_selectionSpansBlocks(blockId)) {
-            _typeOverDocumentSelection([for (final key in keys) key.$2]);
+            _typeOverDocumentSelection(epoch, [for (final key in keys) key.$2]);
             return;
           }
           _applyKeys(epoch, keys, values);
@@ -870,30 +870,46 @@ final class HomericTextInputSession extends ChangeNotifier {
     _adoptSurvivor();
   }
 
-  /// [keys] typed over a selection across paragraphs, in one batch.
-  void _typeOverDocumentSelection(List<String> keys) {
-    _applyingRemote = true;
-    late final bool changed;
-    try {
-      changed = controller.applyDocumentSelectionTextInput(
-        text: keys.first,
-        selection: BlockTextSelection.collapsed(keys.first.length),
-      );
-    } finally {
-      _applyingRemote = false;
-    }
-    if (!changed) {
-      _syncCanonical(force: true);
-      return;
-    }
+  /// [keys] typed over a selection across paragraphs, in one batch. The
+  /// keyboard hears only the value after the last key, and a session
+  /// stopped or moved on by an earlier key takes no more of them.
+  void _typeOverDocumentSelection(int epoch, List<String> keys) {
+    // The first key can retarget the session to the surviving block,
+    // which starts a new epoch that belongs to this batch.
+    int? batchEpoch = epoch;
+    bool live() =>
+        !_disposed &&
+        batchEpoch == _currentEpoch &&
+        isAttached &&
+        !_deltasSuspended;
+    var changed = false;
     _applyingQueuedInput = true;
     try {
-      for (final text in keys.skip(1)) {
-        if (!controller.replaceSelection(text)) break;
+      _applyingRemote = true;
+      try {
+        changed = controller.applyDocumentSelectionTextInput(
+          text: keys.first,
+          selection: BlockTextSelection.collapsed(keys.first.length),
+        );
+      } finally {
+        _applyingRemote = false;
+      }
+      if (changed) {
+        batchEpoch = _currentEpoch;
+        for (final text in keys.skip(1)) {
+          if (!live() || !controller.replaceSelection(text)) break;
+        }
       }
     } finally {
       _applyingQueuedInput = false;
     }
+    if (_disposed || batchEpoch != _currentEpoch || !isAttached) return;
+    if (!changed) {
+      _syncCanonical(force: true);
+      return;
+    }
+    // A host retargeted mid-batch recorded a value it never sent.
+    _shadowValue = null;
     _adoptSurvivor();
   }
 

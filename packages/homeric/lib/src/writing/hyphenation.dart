@@ -42,7 +42,7 @@ class HomericHyphenator {
   /// side.
   static final german = HomericHyphenator._(
     _dePatterns,
-    const [],
+    _deExceptions,
     leftMin: 2,
     rightMin: 2,
   );

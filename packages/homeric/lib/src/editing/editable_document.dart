@@ -649,6 +649,38 @@ final class HomericDocumentGeometry {
   /// laid-out row or this capability is stale.
   HomericMountedBlockGeometry? block(String blockId) =>
       isCurrent ? _state._mountedBlockGeometry(this, blockId) : null;
+
+  /// Canonical caret nearest [globalPoint] among laid-out text rows.
+  ///
+  /// A reader opening an editor can transfer a tap without measuring
+  /// every letter. The paragraph's own hit test handles scaling, hidden
+  /// spans and direction changes. Returns null for stale geometry.
+  ({String blockId, int offset, HomericCaretAffinity affinity})?
+      positionForGlobalPoint(Offset globalPoint) {
+    final ids = mountedBlockIds;
+    if (ids == null || !globalPoint.isFinite) return null;
+    var nearest = double.infinity;
+    ({String id, _MountedSelectionHost host, Offset point})? target;
+    for (final id in ids) {
+      final host = _state._selectionHosts[id];
+      if (host == null) continue;
+      final rect = host.globalRect();
+      if (rect == null || !rect.isFinite) continue;
+      final point = Offset(
+        globalPoint.dx.clamp(rect.left, rect.right),
+        globalPoint.dy.clamp(rect.top, rect.bottom),
+      );
+      final distance = (point.dy - globalPoint.dy).abs();
+      if (distance >= nearest) continue;
+      target = (id: id, host: host, point: point);
+      nearest = distance;
+      if (distance == 0) break;
+    }
+    if (target == null) return null;
+    final hit = target.host.hitTest(target.point);
+    if (hit == null) return null;
+    return (blockId: target.id, offset: hit.offset, affinity: hit.affinity);
+  }
 }
 
 /// Geometry for one laid-out block, expressed in the coordinate space of
@@ -1274,6 +1306,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       _captureSemanticsState();
     }
     if (!identical(oldWidget.inputSession, widget.inputSession)) {
+      _releasePendingInput(oldWidget.inputSession);
       oldWidget.inputSession.resumeDeltas();
       if (_selectionDragActive) widget.inputSession.suspendDeltas();
     }
@@ -1661,6 +1694,58 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     return blockId == null
         ? null
         : _selectionHosts[blockId]?.activeCaretGeometry();
+  }
+
+  /// Keep a visible editing caret in view across a host resize.
+  ///
+  /// Call before layout, while the previous viewport is still available.
+  /// An offscreen caret belongs to a reader who scrolled away. Typewriter
+  /// mode already maintains its own anchor.
+  void preserveVisibleCaret() {
+    if (widget.typewriterFocus ||
+        !hasEditingFocus ||
+        !widget.inputSession.isAttached ||
+        widget.controller.selection?.isCollapsed != true ||
+        !_scrollController.hasClients ||
+        _scrollController.position.isScrollingNotifier.value) {
+      return;
+    }
+    final rect = activeCaretGeometry?.globalRect;
+    final view = context.findRenderObject();
+    if (rect == null ||
+        !rect.isFinite ||
+        view is! RenderBox ||
+        !view.attached ||
+        !view.hasSize ||
+        !(Offset.zero & view.size).contains(view.globalToLocal(rect.center))) {
+      return;
+    }
+
+    // Rows report new heights after layout. A correction above the top
+    // row can scroll again on the following frame. Let it finish before
+    // revealing the line, without chasing a continuously changing layout.
+    final generation = ++_typewriterFocusGeneration;
+    void settle(int frame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            generation != _typewriterFocusGeneration ||
+            !hasEditingFocus ||
+            !widget.inputSession.isAttached ||
+            _writerScrolled ||
+            !_scrollController.hasClients ||
+            _scrollController.position.isScrollingNotifier.value) {
+          return;
+        }
+        if (frame == 0 || (_anchorCorrectionScheduled && frame < 3)) {
+          settle(frame + 1);
+          return;
+        }
+        _applyTypewriterFocus();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    settle(0);
   }
 
   /// Current platform touch-selection policy for this document.
@@ -2434,6 +2519,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       widget.inputSession.retarget(
         blockId: activeBlockId,
         commandDelegate: _PendingRowCommandDelegate(this, activeBlockId),
+        geometryOwner: this,
       );
       _scheduleActiveHostSettlement(activeBlockId);
     }
@@ -2685,25 +2771,37 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     remove?.call();
   }
 
+  // A pending row belongs to the document until a paragraph takes over.
+  void _releasePendingInput(HomericTextInputSession session) {
+    final id = session.activeBlockId;
+    if (id != null &&
+        session.geometryLeaseFor(blockId: id, owner: this) != null) {
+      session.blur();
+    }
+  }
+
   void _scheduleActiveHostSettlement(String blockId) {
     final generation = ++_focusRequestGeneration;
+    bool current() =>
+        mounted &&
+        generation == _focusRequestGeneration &&
+        widget.controller.activeBlockId == blockId &&
+        widget.inputSession.activeBlockId == blockId;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted ||
-          generation != _focusRequestGeneration ||
-          widget.controller.activeBlockId != blockId) {
-        return;
-      }
+      if (!current()) return;
       if (_retargetActiveHost()) {
         _scheduleTypewriterFocus(force: true);
         return;
       }
       final result = await scrollToBlock(blockId);
-      if (!mounted ||
-          generation != _focusRequestGeneration ||
-          widget.controller.activeBlockId != blockId ||
-          result != HomericScrollToBlockResult.reached) {
+      if (!current()) return;
+      // Typing while the new paragraph scrolls into view invalidates
+      // the scroll's document revision, not our request to focus it.
+      if (result == HomericScrollToBlockResult.stale) {
+        _scheduleActiveHostSettlement(blockId);
         return;
       }
+      if (result != HomericScrollToBlockResult.reached) return;
       _retargetActiveHost();
       _scheduleTypewriterFocus(force: true);
       // Outside typewriter mode the forced call above is ignored, and
@@ -3142,6 +3240,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     FocusManager.instance.removeListener(_focusTreeChanged);
     widget.controller.removeListener(_controllerChanged);
     widget.scrollPadding?.removeListener(_scrollPaddingChanged);
+    _releasePendingInput(widget.inputSession);
     if (_selectionDragActive) widget.inputSession.resumeDeltas();
     _commandHosts.clear();
     _mountedRows.clear();

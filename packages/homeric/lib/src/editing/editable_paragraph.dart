@@ -843,11 +843,20 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     widget.inputSession.removeListener(_inputSessionChanged);
     _spellingDictionary(widget)?.removeListener(_spellingDictionaryChanged);
     widget.proofreader?.proofingChanges.removeListener(_proofingChanged);
-    if (widget.inputSession.activeBlockId == widget.blockId) {
-      widget.inputSession.blur();
-    }
+    _releaseOwnedInput();
     if (widget.focusNode == null) _focusNode.dispose();
     super.dispose();
+  }
+
+  // Return can retarget the connection before focus leaves this row.
+  // A sliver can also build and recycle the pending paragraph before it
+  // takes over. Neither row may close someone else's live connection.
+  void _releaseOwnedInput() {
+    final lease = widget.inputSession.geometryLeaseFor(
+      blockId: widget.blockId,
+      owner: _commandDelegate,
+    );
+    if (lease != null) widget.inputSession.blur();
   }
 
   void _renewHostBindings() {
@@ -4732,8 +4741,9 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     } else {
       _cancelSelectionPointer();
       _clearTransientState();
+      _releaseOwnedInput();
       _renewHostBindings();
-      widget.inputSession.blur();
+      _documentHost?.registerCommandHost(widget.blockId, _commandDelegate);
     }
     _syncCaretBlink(resetVisible: true);
     if (mounted) setState(() {});

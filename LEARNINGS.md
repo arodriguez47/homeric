@@ -1728,3 +1728,19 @@ rects. Keep the wash to the line's own box in both layers: lines can
 touch, and any reach below it (say, to catch an underline drawn under
 the words) dims the next line's letters or marks too. An underline
 below a dimmed line keeps its ink, as it did under the old flat wash.
+
+## Engineer — 2026-12-17 — iOS Return can arrive ahead of the typing it separates
+
+UIKit reports the Return action before it flushes the text deltas from the same turn. A single batch can include punctuation, a newline and the first letters of the next paragraph. The following batch can still name the text from before the split, a smart punctuation change or a Backspace that joined two paragraphs.
+
+Keep the document’s input connection alive through a row change. Only its current owner may close it. Validate queued keystrokes against the exact text and caret the keyboard held, and discard that history on an external edit, selection change or blur. For regression coverage, replay the batches in Homeric’s `editable_document_test.dart` and type through more paragraphs than fit on an iPhone screen. Compare the saved text including paragraph breaks. A successful tap and a visible caret can both accompany missing letters.
+
+Read-through taps should use the mounted paragraph’s hit test. `HomericDocumentGeometry.positionForGlobalPoint` chooses the nearest laid-out row and returns its canonical caret, accounting for scaling, soft wraps and hidden marks. Reacquire geometry after a layout change. Scanning every UTF-16 offset to find a nearby rectangle slows down long paragraphs.
+
+## Engineer — 2026-12-18 — Keep the writing line visible through a keyboard resize
+
+When a keyboard changes the space available for writing, call `preserveVisibleCaret()` on the mounted Homeric document before layout. It checks the focused, collapsed caret against the old viewport. A reader who has scrolled away keeps their place.
+
+After a width change, measured paragraph heights can move the scroll anchor one frame after the first layout. Revealing the caret too early let that second adjustment push the last line above the screen. Let the queued height corrections settle before revealing it. On a phone, rotate with the keyboard up and check the whole line *before* typing. A keystroke can hide the bug by triggering another reveal.
+
+An explicit jump back to a draft changes the scroll offset one frame before the caret paints at that offset. If the keyboard shrinks the viewport in that frame, the old rectangle still looks offscreen. Recheck the requested line after the jump, only while the selection and scroll position still match.

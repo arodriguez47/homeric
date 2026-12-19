@@ -18,10 +18,11 @@ void main() {
     test('English and German patterns find their own breaks', () {
       expect(hyphenated('hyphenation', HomericHyphenator.english),
           'hy-phen-ation');
-      expect(hyphenated('Antidisestablishmentarianism',
-              HomericHyphenator.english),
+      expect(
+          hyphenated('Antidisestablishmentarianism', HomericHyphenator.english),
           'An-tidis-es-tab-lish-men-tar-i-an-ism');
-      expect(hyphenated('Rechtsschutzversicherungsgesellschaften',
+      expect(
+          hyphenated('Rechtsschutzversicherungsgesellschaften',
               HomericHyphenator.german),
           'Rechts-schutz-ver-si-che-rungs-ge-sell-schaf-ten');
       // The exception list wins over the patterns.
@@ -32,14 +33,13 @@ void main() {
     test('short words and a word\'s edges take no break', () {
       expect(HomericHyphenator.english.points('cat'), isEmpty);
       final points = HomericHyphenator.english.points('Focusing');
-      expect(points.every((p) => p >= 2 && p <= 'Focusing'.length - 3),
-          isTrue);
+      expect(points.every((p) => p >= 2 && p <= 'Focusing'.length - 3), isTrue);
     });
 
     test('letters around a digit or apostrophe hyphenate on their own', () {
-      expect(HomericHyphenator.english.points('42hyphenation'),
-          [for (final p in HomericHyphenator.english.points('hyphenation'))
-            p + 2]);
+      expect(HomericHyphenator.english.points('42hyphenation'), [
+        for (final p in HomericHyphenator.english.points('hyphenation')) p + 2
+      ]);
     });
 
     test('agreed breaks come first, then the likely language', () {
@@ -48,11 +48,13 @@ void main() {
       expect(tiers.first, containsAll([15, 25, 27]));
       expect(tiers.first, isNot(contains(7)), reason: 'Rechtss-chutz');
       // Without an agreed break, a German-looking word takes German ones.
-      expect(tiers.last, HomericHyphenator.german.points(
-          'Rechtsschutzversicherungsgesellschaften'));
-      expect(HomericHyphenator.agreed.tiers('Antidisestablishmentarianism')
-          .last, HomericHyphenator.english.points(
-              'Antidisestablishmentarianism'));
+      expect(
+          tiers.last,
+          HomericHyphenator.german
+              .points('Rechtsschutzversicherungsgesellschaften'));
+      expect(
+          HomericHyphenator.agreed.tiers('Antidisestablishmentarianism').last,
+          HomericHyphenator.english.points('Antidisestablishmentarianism'));
       // An umlaut says German.
       expect(HomericHyphenator.agreed.points('Lebensabschnittsgefährte'),
           HomericHyphenator.german.points('Lebensabschnittsgefährte'));
@@ -131,12 +133,10 @@ void main() {
       Block(id: 'b', type: 'paragraph', runs: [InlineRun(text)]),
       ds,
     );
-    expect(view.viewText,
-        'Rechtsschutzver-\nsicherungsge-\nsellschaften');
+    expect(view.viewText, 'Rechtsschutzver-\nsicherungsge-\nsellschaften');
   });
 
-  test('breaks are found in the words a reader sees, folded marks aside',
-      () {
+  test('breaks are found in the words a reader sees, folded marks aside', () {
     const style = TextStyle(fontFamily: 'FlutterTest', fontSize: 10);
     // Bold marks fold away, so the word reads 39 letters from offset 2.
     const text = '**Rechtsschutzversicherungsgesellschaften**';

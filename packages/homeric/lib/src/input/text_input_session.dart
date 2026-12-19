@@ -258,6 +258,8 @@ final class HomericTextInputSession extends ChangeNotifier {
   /// logical head across blocks.
   void suspendDeltas() {
     if (_disposed) return;
+    _inFlight.clear();
+    _takeReturns();
     _deltasSuspended = true;
   }
 
@@ -295,6 +297,12 @@ final class HomericTextInputSession extends ChangeNotifier {
     final blockChanged = _blockId != blockId;
     final hostChanged = !identical(_commandDelegate, commandDelegate) ||
         !identical(_geometryOwner, resolvedGeometryOwner);
+    // Settling a pending row only changes its command host. Sending
+    // UIKit a value it already owns can overwrite letters in flight.
+    final publish = !_boundarySentinel ||
+        blockChanged ||
+        _deltasSuspended ||
+        !_sameCanonicalValue(value, _shadowValue);
     _blockId = blockId;
     _commandDelegate = commandDelegate;
     _geometryOwner = resolvedGeometryOwner;
@@ -305,7 +313,7 @@ final class HomericTextInputSession extends ChangeNotifier {
           ? null
           : HomericTextInputGeometryLease._();
     }
-    _connection!.setEditingState(value);
+    if (publish && !_applyingQueuedInput) _connection!.setEditingState(value);
     // Reassert the platform first responder as well as the canonical value.
     // AppKit may release it while a selector-triggered structural edit moves
     // the active row even though Flutter retains the same FocusNode.
@@ -377,6 +385,9 @@ final class HomericTextInputSession extends ChangeNotifier {
   }
 
   void _controllerChanged() {
+    if (_applyingQueuedInput) return;
+    if (_inFlight.isNotEmpty) _inFlight.clear();
+    if (_pendingReturns != 0) _takeReturns();
     if (_disposed || _applyingRemote || _deltasSuspended || !isAttached) {
       return;
     }
@@ -540,15 +551,8 @@ final class HomericTextInputSession extends ChangeNotifier {
       delta.deletedRange.start == 0 &&
       delta.deletedRange.end == _sentinelLength;
 
-  void _deleteBackwardAtBoundary() {
-    if (controller.composing == null) {
-      _commandDelegate?.invoke(const DeleteCharacterIntent(forward: false));
-    }
-    // Handled or not, the platform gets a fresh sentinel for the next press.
-    _syncCanonical(force: true);
-  }
-
   void _syncCanonical({required bool force}) {
+    if (_applyingQueuedInput) return;
     final connection = _connection;
     final blockId = _blockId;
     if (connection == null || !connection.attached || blockId == null) return;
@@ -573,6 +577,32 @@ final class HomericTextInputSession extends ChangeNotifier {
     final blockId = _blockId;
     if (initial == null || blockId == null) return;
 
+    if (_boundarySentinel && deltas.isNotEmpty) {
+      if (deltas.first.oldText == initial.text) _inFlight.clear();
+      if (_pendingReturns > 0 ||
+          _inFlight.isNotEmpty ||
+          deltas.any(_deletesBoundarySentinel)) {
+        _deliverQueuedInput(epoch, deltas);
+        return;
+      }
+      // iOS can batch several keystrokes into one message. A typing
+      // rule must see the same keys it sees on a quieter run loop.
+      // Keep IME edits, replacements and dictation on the batch path.
+      // A selection across paragraphs is replaced as one document edit
+      // below; the shadow only shows its head block's caret.
+      if (deltas.length > 1 &&
+          !_selectionSpansBlocks(blockId) &&
+          deltas.every((d) =>
+              d is TextEditingDeltaInsertion && d.textInserted.length == 1)) {
+        final values = [initial];
+        final keys = _typedKeys(values, deltas, 0);
+        if (keys != null) {
+          _applyKeys(epoch, keys, values);
+          return;
+        }
+      }
+    }
+
     if (deltas.length == 1 && _insertsLines(deltas.single, initial)) {
       _insertLinesStructurally(blockId, deltas.single);
       return;
@@ -585,10 +615,6 @@ final class HomericTextInputSession extends ChangeNotifier {
       for (final delta in deltas) {
         if (delta.oldText != shadow.text) {
           _syncCanonical(force: true);
-          return;
-        }
-        if (edits.isEmpty && _deletesBoundarySentinel(delta)) {
-          _deleteBackwardAtBoundary();
           return;
         }
         var next = delta.apply(shadow);
@@ -672,6 +698,21 @@ final class HomericTextInputSession extends ChangeNotifier {
     if (!sentinelRestored && _sameCanonicalValue(canonical, shadow)) {
       _shadowValue = shadow;
       return;
+    }
+    // A typing rule can rewrite the platform's last key (e.g. three
+    // dots become an ellipsis). A following key may already be on its
+    // way against the spelling UIKit still holds. Keep only the exact
+    // post-insertion value, never an old selection or composing range.
+    if (_boundarySentinel &&
+        !sentinelRestored &&
+        canonical != null &&
+        canonical.text != shadow.text &&
+        canonical.selection.isCollapsed &&
+        shadow.selection.isCollapsed &&
+        !canonical.composing.isValid &&
+        !shadow.composing.isValid &&
+        deltas.lastOrNull is TextEditingDeltaInsertion) {
+      _inFlight.add(shadow);
     }
     _syncCanonical(force: true);
   }
@@ -834,18 +875,199 @@ final class HomericTextInputSession extends ChangeNotifier {
     _resyncIfCurrent(epoch);
   }
 
+  // On iOS the Return action is synchronous, but the text deltas are
+  // batched on the UIKit queue. The key before it (often punctuation)
+  // and the key after it can arrive in the same batch as the newline.
+  // Split at the newline's place in that batch. An action-only keyboard
+  // gets a fallback if there is no accompanying text event.
+  int _pendingReturns = 0;
+  Timer? _returnFallback;
+
+  int _takeReturns() {
+    _returnFallback?.cancel();
+    _returnFallback = null;
+    final count = _pendingReturns;
+    _pendingReturns = 0;
+    return count;
+  }
+
   void _performAction(int epoch, TextInputAction action) {
     if (epoch != _currentEpoch || _disposed) return;
-    if (action == TextInputAction.newline &&
-        controller.composing == null &&
-        _commandDelegate?.invoke(
-              const HomericInsertParagraphBreakIntent(),
-            ) ==
-            true) {
+    if (action != TextInputAction.newline || controller.composing != null) {
       _syncCanonical(force: true);
       return;
     }
-    _syncCanonical(force: true);
+    if (!_boundarySentinel) {
+      _insertReturn();
+      return;
+    }
+    if (_deltasSuspended || _commandDelegate == null) {
+      _syncCanonical(force: true);
+      return;
+    }
+    _pendingReturns++;
+    _returnFallback?.cancel();
+    _returnFallback = Timer(const Duration(milliseconds: 80), () {
+      final count = _takeReturns();
+      if (epoch != _currentEpoch || !isAttached || _deltasSuspended) return;
+      for (var i = 0; i < count; i++) {
+        if (!_insertReturn()) break;
+      }
+    });
+  }
+
+  bool _insertReturn() {
+    final before = _blockId;
+    final previous = _boundarySentinel ? _shadowValue : null;
+    final epoch = _currentEpoch;
+    final handled = _commandDelegate?.invoke(
+          const HomericInsertParagraphBreakIntent(),
+        ) ==
+        true;
+    // An action-only keyboard can send the first letter against the
+    // unsplit block before receiving our acknowledgement.
+    if (handled &&
+        previous != null &&
+        epoch == _currentEpoch &&
+        !_deltasSuspended) {
+      _inFlight.add(previous);
+    }
+    // Retarget already sent the new paragraph.
+    if (!_boundarySentinel || !handled || before == _blockId) {
+      _syncCanonical(force: true);
+    }
+    return handled;
+  }
+
+  bool _isReturn(TextEditingDelta delta) => switch (delta) {
+        TextEditingDeltaInsertion(textInserted: '\n') ||
+        TextEditingDeltaReplacement(replacementText: '\n') =>
+          true,
+        _ => false,
+      };
+
+  // UIKit can type against the preceding paragraph or spelling until
+  // our update crosses the platform channel. Keep those exact values in
+  // delivery order, only until the keyboard uses the latest value. A
+  // gesture, external edit, focus change or closed session revokes them.
+  final _inFlight = <TextEditingValue>[];
+  bool _applyingQueuedInput = false;
+
+  void _deliverQueuedInput(int epoch, List<TextEditingDelta> deltas) {
+    final count = _takeReturns();
+    final boundary = deltas.indexWhere(_isReturn);
+    if (count > 0 && boundary < 0) {
+      // An action-only keyboard has already moved to the next paragraph.
+      for (var i = 0; i < count; i++) {
+        if (!_insertReturn()) return;
+      }
+      _updateWithDeltas(epoch, deltas);
+      return;
+    }
+    if (boundary > 0 && deltas.first.oldText == _shadowValue?.text) {
+      _updateWithDeltas(epoch, deltas.sublist(0, boundary));
+      deltas = deltas.sublist(boundary);
+    }
+    final initial = _shadowValue;
+    if (initial == null || epoch != _currentEpoch) return;
+    final values = [..._inFlight, initial];
+    _inFlight.clear();
+    final keys = _typedKeys(values, deltas, count);
+    if (keys == null) {
+      _syncCanonical(force: true);
+      return;
+    }
+    _applyKeys(epoch, keys, values);
+  }
+
+  void _applyKeys(
+      int epoch, List<(Intent?, String)> keys, List<TextEditingValue> values) {
+    // The keyboard receives one final state for the batch, even when
+    // it contains multiple Returns and their first letters.
+    _applyingQueuedInput = true;
+    var publish = true;
+    try {
+      for (final (action, text) in keys) {
+        if (epoch != _currentEpoch || _deltasSuspended || !isAttached) return;
+        if (action != null && _commandDelegate?.invoke(action) != true) return;
+        if (text.isNotEmpty && !controller.replaceSelection(text)) return;
+      }
+      if (epoch != _currentEpoch || _deltasSuspended) return;
+      final block = _blockId;
+      if (block != null &&
+          values.length == 1 &&
+          _sameCanonicalValue(_canonicalValue(block), values.single)) {
+        _shadowValue = values.single;
+        publish = false;
+      } else {
+        _inFlight.addAll(values);
+      }
+    } finally {
+      _applyingQueuedInput = false;
+      if (publish && epoch == _currentEpoch) _syncCanonical(force: true);
+    }
+  }
+
+  // Validate the whole batch before mutating the document. The only
+  // supported changes to an in-flight value are ordinary typing at the
+  // caret, a paired Return and Backspace over a paragraph boundary.
+  List<(Intent?, String)>? _typedKeys(
+    List<TextEditingValue> values,
+    List<TextEditingDelta> deltas,
+    int returns,
+  ) {
+    final keys = <(Intent?, String)>[];
+    for (var index = 0; index < deltas.length; index++) {
+      final delta = deltas[index];
+      final i = values.lastIndexWhere((v) => v.text == delta.oldText);
+      if (i < 0 || delta.composing.isValid) return null;
+      final state = values[i];
+      if (state.composing.isValid) return null;
+      final caret = state.selection.extentOffset;
+      // UIKit selects the character immediately before the caret in
+      // the same batch as its deletion. This is not a caret move.
+      if (delta is TextEditingDeltaNonTextUpdate &&
+          index + 1 < deltas.length &&
+          deltas[index + 1].oldText == state.text &&
+          deltas[index + 1] is TextEditingDeltaDeletion &&
+          delta.selection.start == caret - 1 &&
+          delta.selection.end == caret) {
+        continue;
+      }
+      if (!delta.selection.isCollapsed) return null;
+      if (delta is TextEditingDeltaDeletion &&
+          state.selection.isCollapsed &&
+          caret > 0 &&
+          delta.deletedRange == TextRange(start: caret - 1, end: caret) &&
+          delta.selection.extentOffset == caret - 1 &&
+          state.text[caret - 1] == '\n') {
+        keys.add((const DeleteCharacterIntent(forward: false), ''));
+      } else if (_isReturn(delta) &&
+          returns > 0 &&
+          delta.selection.extentOffset == state.selection.start + 1 &&
+          switch (delta) {
+            TextEditingDeltaInsertion(:final insertionOffset) =>
+              state.selection.isCollapsed && insertionOffset == caret,
+            TextEditingDeltaReplacement(:final replacedRange) =>
+              replacedRange.start == state.selection.start &&
+                  replacedRange.end == state.selection.end,
+            _ => false,
+          }) {
+        keys.add((const HomericInsertParagraphBreakIntent(), ''));
+        returns--;
+      } else if (delta is TextEditingDeltaInsertion &&
+          state.selection.isCollapsed &&
+          delta.insertionOffset == caret &&
+          delta.selection.extentOffset == caret + delta.textInserted.length &&
+          !_containsNewline(delta.textInserted)) {
+        keys.add((null, delta.textInserted));
+      } else {
+        return null;
+      }
+      values.removeRange(0, i);
+      values[0] = delta.apply(state);
+    }
+    return returns == 0 ? keys : null;
   }
 
   /// Suppresses the one AppKit selector that may follow a handled shortcut.
@@ -929,6 +1151,8 @@ final class HomericTextInputSession extends ChangeNotifier {
   }
 
   void _invalidateEpoch() {
+    _inFlight.clear();
+    _takeReturns();
     _currentEpoch = null;
   }
 

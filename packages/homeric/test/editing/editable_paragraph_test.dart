@@ -3533,6 +3533,44 @@ void main() {
       expect(painted.bottom, closeTo(baseline + 2, 0.01));
     });
 
+    testWidgets('a tight line trims both ends around the requested center',
+        (tester) async {
+      final controller = HomericEditorController(document: _document('abc'));
+      final session = HomericTextInputSession(controller: controller);
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      controller.setSelection(const HomericSelection.collapsed(1));
+      for (final shift in [-2.0, 2.0]) {
+        await tester.pumpWidget(_harness(HomericEditableParagraph(
+          controller: controller,
+          inputSession: session,
+          blockId: 'b',
+          focusNode: focus,
+          resolveStyle: (_) => _style,
+          paragraphSpec: const BlockParagraphSpec(lineHeight: 2),
+          caretMetrics: (_, __) =>
+              (ascent: 27.0 + shift, descent: 13.0 - shift),
+        )));
+        focus.requestFocus();
+        await tester.pump();
+        final paragraph = find.byType(HomericParagraph);
+        final geometry = ParagraphGeometry(
+          tester.renderObject<RenderHomericParagraph>(paragraph),
+        );
+        final line = geometry.caretRect(const DocOffset(0)).value;
+        final baseline = geometry.baselineAt(const DocOffset(0)).value!;
+        final stroke = tester
+            .getRect(find.byKey(const ValueKey('homeric-caret-b')))
+            .shift(-tester.getTopLeft(paragraph));
+        expect(stroke.center.dy, closeTo(baseline - 7 - shift, 0.01));
+        expect(stroke.top, greaterThanOrEqualTo(line.top - 0.01));
+        expect(stroke.bottom, lessThanOrEqualTo(line.bottom + 0.01));
+        expect(stroke.height, closeTo(line.height - 2 * shift.abs(), 0.01));
+      }
+    });
+
     testWidgets('the two sides of a soft wrap use their own run and line',
         (tester) async {
       final document = _document('abc def');

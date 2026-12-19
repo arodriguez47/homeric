@@ -1750,3 +1750,5 @@ An explicit jump back to a draft changes the scroll offset one frame before the 
 A line box includes the space between lines. Size the visible stroke from the resolved font, text scale and alphabetic baseline. Keep the full line geometry for input, selection and scrolling. At a soft wrap, use the same affinity for the baseline, run and insertion point. A folded, empty heading needs its heading style before the first letter.
 
 In Tayar, adding a LayoutBuilder only when a paragraph became a heading replaced the editor and lost the caret for a frame. Keep the editable paragraph under a stable parent. Check the first frame after typing the heading prefix, entering the first letter and deleting it.
+
+A stroke centered on the tallest capital can leave the small capitals beside it at the bottom. Use the active face’s x-height and the local baseline to center the stroke on the smaller letters across styles. When the line limits its height, trim both ends by the same amount. Check the gaps above and below an x at different text scales. Comparing caret heights alone misses a displaced center.

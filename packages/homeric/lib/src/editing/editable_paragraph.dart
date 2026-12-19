@@ -443,8 +443,9 @@ class HomericEditableParagraph extends StatefulWidget {
 
   /// Optional painted extents above and below the baseline, in logical
   /// pixels. The style is the visible run at the caret (the base style
-  /// when empty). Return null to use [caretHeight]. Neither option changes
-  /// hit testing, text input geometry, selection, or scroll anchoring.
+  /// when empty). A tight line shortens the stroke equally at both ends
+  /// to preserve its center. Return null to use [caretHeight]. Neither
+  /// option changes hit testing, input geometry, selection or scrolling.
   final ({double ascent, double descent})? Function(
     TextStyle style,
     TextScaler scaler,
@@ -5030,11 +5031,17 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
             ? 0.0
             : caret.top - geometry.caretRect(offset, assoc: assoc).value.top;
         final baseline = run.baseline + dy;
-        final top = math.max(caret.top, baseline - metrics.ascent);
-        final bottom = math.min(caret.bottom, baseline + metrics.descent);
-        if (bottom > top) {
-          return Rect.fromLTWH(caret.left - widget.caretWidth / 2, top,
-              widget.caretWidth, bottom - top);
+        final center = baseline + (metrics.descent - metrics.ascent) / 2;
+        final half = math.min(
+          (metrics.ascent + metrics.descent) / 2,
+          math.min(center - caret.top, caret.bottom - center),
+        );
+        if (half > 0) {
+          return Rect.fromCenter(
+            center: Offset(caret.left, center),
+            width: widget.caretWidth,
+            height: 2 * half,
+          );
         }
       }
     }

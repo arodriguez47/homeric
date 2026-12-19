@@ -3571,6 +3571,36 @@ void main() {
       }
     });
 
+    testWidgets('the first glyph keeps the fractional empty line bounds',
+        (tester) async {
+      final controller = HomericEditorController(document: _document(''));
+      final session = HomericTextInputSession(controller: controller);
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_harness(HomericEditableParagraph(
+        controller: controller,
+        inputSession: session,
+        blockId: 'b',
+        focusNode: focus,
+        baseStyle: _style,
+        resolveStyle: (_) => _style,
+        paragraphSpec: const BlockParagraphSpec(lineHeight: 1.03),
+        caretMetrics: (_, __) => (ascent: 24.0, descent: 6.0),
+      )));
+      controller.setSelection(const HomericSelection.collapsed(1));
+      focus.requestFocus();
+      await tester.pump();
+      final cursor = find.byKey(const ValueKey('homeric-caret-b'));
+      final empty = tester.getRect(cursor);
+      expect(controller.replaceSelection('x'), isTrue);
+      await tester.pump();
+      final filled = tester.getRect(cursor);
+      expect(filled.top, closeTo(empty.top, 0.01));
+      expect(filled.bottom, closeTo(empty.bottom, 0.01));
+    });
+
     testWidgets('the two sides of a soft wrap use their own run and line',
         (tester) async {
       final document = _document('abc def');

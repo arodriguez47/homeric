@@ -1752,3 +1752,5 @@ A line box includes the space between lines. Size the visible stroke from the re
 In Tayar, adding a LayoutBuilder only when a paragraph became a heading replaced the editor and lost the caret for a frame. Keep the editable paragraph under a stable parent. Check the first frame after typing the heading prefix, entering the first letter and deleting it.
 
 A stroke centered on the tallest capital can leave the small capitals beside it at the bottom. Use the active face’s x-height and the local baseline to center the stroke on the smaller letters across styles. When the line limits its height, trim both ends by the same amount. Check the gaps above and below an x at different text scales. Comparing caret heights alone misses a displaced center.
+
+On an empty line, the space template and its first typed letter have the same fractional strut bounds. Using the rounded paragraph height for the empty stroke changed its height by nearly a pixel on the first letter in OpenDyslexic. Use the template’s strut box for paint and leave the input rectangle alone.

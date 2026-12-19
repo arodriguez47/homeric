@@ -566,7 +566,12 @@ class ParagraphGeometry {
   /// Only the painted stroke needs this. A wrap has two possible lines
   /// at one offset, so use the same side as the caret's x position.
   @internal
-  ({TextStyle style, TextScaler scaler, double baseline}) caretTypography(
+  ({
+    TextStyle style,
+    TextScaler scaler,
+    double baseline,
+    double strutTopOffset,
+  }) caretTypography(
     DocOffset doc, {
     required int assoc,
   }) {
@@ -578,7 +583,8 @@ class ParagraphGeometry {
       return (
         style: base,
         scaler: scaler,
-        baseline: _render.preferredLineBaseline
+        baseline: _render.preferredLineBaseline,
+        strutTopOffset: _render.preferredLineStrutTop,
       );
     }
     final view = _viewMap.docToView(doc.value, assoc: assoc);
@@ -605,6 +611,7 @@ class ParagraphGeometry {
       style: run is TextSegment<TextStyle> ? base.merge(run.style) : base,
       scaler: scaler,
       baseline: metrics?.baseline ?? _render.preferredLineBaseline,
+      strutTopOffset: 0.0,
     );
   }
 

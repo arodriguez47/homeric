@@ -1114,6 +1114,15 @@ class RenderHomericParagraph extends RenderBox
   /// height for empty view text, from the space-glyph template.
   double get preferredLineHeight => _template.height;
 
+  /// An empty block has a rounded layout height. For the painted caret,
+  /// use the same fractional strut edge as the first real glyph.
+  @internal
+  double get preferredLineStrutTop {
+    final boxes = _template.getBoxesForRange(0, 1,
+        boxHeightStyle: ui.BoxHeightStyle.strut);
+    return boxes.isEmpty ? 0 : boxes.first.top;
+  }
+
   /// The alphabetic baseline of one line in the base style — the
   /// caret-capable baseline for empty view text.
   double get preferredLineBaseline => _template.getLineMetricsAt(0)!.baseline;

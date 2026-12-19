@@ -1297,6 +1297,41 @@ void main() {
       controller.dispose();
     });
 
+    test('input reopened by a boundary Backspace hears the joined row',
+        () async {
+      final document = _documents(<String>['left', '']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection.collapsed(document.positionAt(1, 0)),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      // The host joins the rows, then focus reopens input on the survivor.
+      final delegate = _JoiningDelegate(controller, session);
+      session.attach(blockId: 'b', commandDelegate: delegate);
+      calls.clear();
+
+      await _sendDeltas(binding, 1, <Map<String, Object?>>[
+        _delta(
+          oldText: '\n',
+          deltaText: '',
+          start: 0,
+          end: 1,
+          selectionBase: 0,
+          selectionExtent: 0,
+        ),
+      ]);
+
+      expect(controller.document.blocks.map((b) => b.text), <String>['left']);
+      expect(
+        (_editingStateCalls(calls).last.arguments as Map)['text'],
+        '\nleft',
+        reason: 'the reopened connection is told what it holds',
+      );
+
+      session.dispose();
+      controller.dispose();
+    });
+
     test('batched keys replace a selection across paragraphs', () async {
       // iOS can deliver two keystrokes in one message while a selection
       // spans blocks. Both keys type over the whole selection.
@@ -1789,4 +1824,27 @@ final class _FakeCommandDelegate implements HomericTextInputCommandDelegate {
 
   @override
   void cancelTransientInput() => transientCancelCount++;
+}
+
+/// Joins the caret's row into the one above on Backspace, as the document
+/// host does, then reopens input on the joined row.
+final class _JoiningDelegate extends _FakeCommandDelegate {
+  _JoiningDelegate(this.controller, this.session);
+
+  final HomericEditorController controller;
+  final HomericTextInputSession session;
+
+  @override
+  Object? invoke(Intent intent) {
+    super.invoke(intent);
+    if (intent is! DeleteCharacterIntent || intent.forward) return null;
+    final document = controller.document;
+    controller.setSelection(HomericSelection(
+      anchor: document.positionAt(0, document.blocks.first.text.length),
+      head: document.positionAt(1, 0),
+    ));
+    if (!controller.replaceSelectionStructurally('')) return false;
+    session.attach(blockId: controller.activeBlockId!, commandDelegate: this);
+    return true;
+  }
 }

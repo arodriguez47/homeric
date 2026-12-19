@@ -249,7 +249,7 @@ final class HomericTextInputSession extends ChangeNotifier {
         ? null
         : HomericTextInputGeometryLease._();
     // A focused row reopening input mid-batch hears the batch's last value.
-    if (!_applyingQueuedInput) connection.setEditingState(value);
+    if (!_typingOverSelection) connection.setEditingState(value);
     connection.show();
     notifyListeners();
     return true;
@@ -885,6 +885,7 @@ final class HomericTextInputSession extends ChangeNotifier {
         !_deltasSuspended;
     var changed = false;
     _applyingQueuedInput = true;
+    _typingOverSelection = true;
     try {
       _applyingRemote = true;
       try {
@@ -903,6 +904,7 @@ final class HomericTextInputSession extends ChangeNotifier {
       }
     } finally {
       _applyingQueuedInput = false;
+      _typingOverSelection = false;
     }
     if (_disposed || batchEpoch != _currentEpoch || !isAttached) return;
     if (!changed) {
@@ -1025,6 +1027,11 @@ final class HomericTextInputSession extends ChangeNotifier {
   // gesture, external edit, focus change or closed session revokes them.
   final _inFlight = <TextEditingValue>[];
   bool _applyingQueuedInput = false;
+
+  /// Set while keys typed over a selection across paragraphs land. That
+  /// batch always publishes its last value, so input reopened by focus
+  /// meanwhile waits for it; other batches publish as before.
+  bool _typingOverSelection = false;
 
   void _deliverQueuedInput(int epoch, List<TextEditingDelta> deltas) {
     final count = _takeReturns();

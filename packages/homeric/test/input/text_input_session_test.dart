@@ -1342,6 +1342,64 @@ void main() {
       controller.dispose();
     });
 
+    /// Sends [keys] in one batch, typed at the shadow's caret, over a
+    /// selection from "fi|rst" to "sec|ond".
+    Future<String> typeOverSelection(
+      List<String> keys, {
+      bool smartPunctuation = false,
+    }) async {
+      calls.clear();
+      TextInputConnection.debugResetId();
+      final document = _documents(<String>['first', 'second']);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(0, 2),
+          head: document.positionAt(1, 3),
+        ),
+      );
+      final uninstall = smartPunctuation
+          ? const HomericSmartPunctuation().installOn(controller)
+          : null;
+      final session = HomericTextInputSession(controller: controller);
+      session.attach(blockId: 'b', commandDelegate: _FakeCommandDelegate());
+      final state = _editingStateCalls(calls).last.arguments as Map;
+      var text = state['text'] as String;
+      var caret = state['selectionExtent'] as int;
+      final deltas = <Map<String, Object?>>[];
+      for (final key in keys) {
+        deltas.add(_delta(
+          oldText: text,
+          deltaText: key,
+          start: caret,
+          end: caret,
+          selectionBase: caret + key.length,
+          selectionExtent: caret + key.length,
+        ));
+        text = text.replaceRange(caret, caret, key);
+        caret += key.length;
+      }
+      await _sendDeltas(binding, 1, deltas);
+      final result =
+          controller.document.blocks.map((block) => block.text).join('|');
+      session.dispose();
+      uninstall?.call();
+      controller.dispose();
+      return result;
+    }
+
+    test('a key that repeats the next letter replaces the selection', () async {
+      expect(await typeOverSelection(['o']), 'fioond');
+      expect(await typeOverSelection(['o', 'n']), 'fionond');
+    });
+
+    test('batched keys over a selection each meet the typing rules', () async {
+      expect(
+        await typeOverSelection(['-', '-'], smartPunctuation: true),
+        'fi—ond',
+      );
+    });
+
     test('ordinary deltas map through the sentinel offset', () async {
       final document = _document('ab');
       final controller = HomericEditorController(

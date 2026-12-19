@@ -588,15 +588,19 @@ final class HomericTextInputSession extends ChangeNotifier {
       // iOS can batch several keystrokes into one message. A typing
       // rule must see the same keys it sees on a quieter run loop.
       // Keep IME edits, replacements and dictation on the batch path.
-      // A selection across paragraphs is replaced as one document edit
-      // below; the shadow only shows its head block's caret.
       if (deltas.length > 1 &&
-          !_selectionSpansBlocks(blockId) &&
           deltas.every((d) =>
               d is TextEditingDeltaInsertion && d.textInserted.length == 1)) {
         final values = [initial];
         final keys = _typedKeys(values, deltas, 0);
-        if (keys != null) {
+        if (keys != null && keys.every((key) => key.$1 == null)) {
+          // The shadow shows only the head block's caret of a selection
+          // across paragraphs: the first key replaces the selection,
+          // and the rest are typed at the caret, each through the rules.
+          if (_selectionSpansBlocks(blockId)) {
+            _typeOverDocumentSelection([for (final key in keys) key.$2]);
+            return;
+          }
           _applyKeys(epoch, keys, values);
           return;
         }
@@ -806,8 +810,23 @@ final class HomericTextInputSession extends ChangeNotifier {
     required TextEditingValue initial,
     required TextEditingValue shadow,
   }) {
-    final edit = _singleEdit(initial.text, shadow.text);
+    var edit = _singleEdit(initial.text, shadow.text);
     final insertionOffset = initial.selection.extentOffset;
+    // The shortest diff can place letters that repeat the text after the
+    // caret further along ("sec|ond" + "o" reads as an insertion at 4).
+    // Typing at the caret explains the same change: take that reading.
+    final grown = shadow.text.length - initial.text.length;
+    if (edit != null &&
+        grown > 0 &&
+        (edit.start != insertionOffset || edit.end != insertionOffset) &&
+        insertionOffset + grown <= shadow.text.length) {
+      final typed =
+          shadow.text.substring(insertionOffset, insertionOffset + grown);
+      if (initial.text.replaceRange(insertionOffset, insertionOffset, typed) ==
+          shadow.text) {
+        edit = CanonicalTextEdit(insertionOffset, insertionOffset, typed);
+      }
+    }
     if (edit == null ||
         edit.start != insertionOffset ||
         edit.end != insertionOffset ||
@@ -844,8 +863,45 @@ final class HomericTextInputSession extends ChangeNotifier {
     } finally {
       _applyingRemote = false;
     }
+    if (!changed) {
+      _syncCanonical(force: true);
+      return;
+    }
+    _adoptSurvivor();
+  }
+
+  /// [keys] typed over a selection across paragraphs, in one batch.
+  void _typeOverDocumentSelection(List<String> keys) {
+    _applyingRemote = true;
+    late final bool changed;
+    try {
+      changed = controller.applyDocumentSelectionTextInput(
+        text: keys.first,
+        selection: BlockTextSelection.collapsed(keys.first.length),
+      );
+    } finally {
+      _applyingRemote = false;
+    }
+    if (!changed) {
+      _syncCanonical(force: true);
+      return;
+    }
+    _applyingQueuedInput = true;
+    try {
+      for (final text in keys.skip(1)) {
+        if (!controller.replaceSelection(text)) break;
+      }
+    } finally {
+      _applyingQueuedInput = false;
+    }
+    _adoptSurvivor();
+  }
+
+  /// After a document selection was replaced, the session follows the
+  /// block that holds the caret and hands the keyboard its value.
+  void _adoptSurvivor() {
     final survivorId = controller.activeBlockId;
-    if (!changed || survivorId == null) {
+    if (survivorId == null) {
       _syncCanonical(force: true);
       return;
     }

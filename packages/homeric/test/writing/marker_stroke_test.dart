@@ -107,6 +107,31 @@ void main() {
       );
       expect(short.overlap, isNull);
     });
+
+    // A highlight wrapped onto a new line leaves a word or two there: a
+    // patch over a third of it read as a second coat (2026-12-20, "order"
+    // in "turn messy into order" on iPad).
+    test('never doubles back over a word or two', () {
+      for (var seed = 0; seed < 200; seed++) {
+        for (final width in [9.0, 30.0, 45.0, 60.0, 70.0]) {
+          final shape = markerStrokeShape(
+            Rect.fromLTWH(0, 0, width, 30),
+            seed: seed,
+          );
+          expect(shape.overlap, isNull, reason: 'seed $seed, width $width');
+        }
+      }
+    });
+
+    test('a long stroke always doubles back', () {
+      for (var seed = 0; seed < 200; seed++) {
+        final shape = markerStrokeShape(
+          const Rect.fromLTWH(0, 0, 125, 30),
+          seed: seed,
+        );
+        expect(shape.overlap, isNotNull, reason: 'seed $seed');
+      }
+    });
   });
 
   test('the painter draws an empty rect as nothing', () {

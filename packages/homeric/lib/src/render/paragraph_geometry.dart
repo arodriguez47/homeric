@@ -71,7 +71,7 @@ import 'package:meta/meta.dart' show internal;
 import '../model/selection.dart' show HomericCaretAffinity;
 import '../view/view_map.dart';
 import 'homeric_paragraph.dart';
-import 'paragraph_source.dart' show ParagraphDirection, TextSegment;
+import 'paragraph_source.dart' show ParagraphDirection;
 
 /// A document-content offset, block-local, in `[0, docLength]` — never a
 /// view-text offset. See the library documentation for why this is a
@@ -570,7 +570,7 @@ class ParagraphGeometry {
     TextStyle style,
     TextScaler scaler,
     double baseline,
-    double strutTopOffset,
+    ui.TextBox? emptyStrut,
   }) caretTypography(
     DocOffset doc, {
     required int assoc,
@@ -584,12 +584,13 @@ class ParagraphGeometry {
         style: base,
         scaler: scaler,
         baseline: _render.preferredLineBaseline,
-        strutTopOffset: _render.preferredLineStrutTop,
+        emptyStrut: _render.preferredLineStrut,
       );
     }
     final view = _viewMap.docToView(doc.value, assoc: assoc);
-    final (anchor, _) = _caretAnchor(view, assoc);
-    final index = anchor < _viewText.length ? anchor : _viewText.length - 1;
+    // Placement may have advanced past a combining mark or an empty
+    // placeholder. Use the exact glyph it found, including at a wrap.
+    final index = _caretMetrics(view, assoc).glyphStart;
     final line = _paragraph.getLineNumberAt(index);
     final metrics = line == null ? null : _paragraph.getLineMetricsAt(line);
 
@@ -606,14 +607,17 @@ class ParagraphGeometry {
         hi = mid;
       }
     }
-    final run = segments[lo];
     return (
-      style: run is TextSegment<TextStyle> ? base.merge(run.style) : base,
+      style: _render.shapedStyleAt(lo),
       scaler: scaler,
       baseline: metrics?.baseline ?? _render.preferredLineBaseline,
-      strutTopOffset: 0.0,
+      emptyStrut: null,
     );
   }
+
+  // Keep the last placement for the typography query on this same
+  // layout generation. Avoid a second glyph lookup and box allocation.
+  (int, int, _CaretMetrics)? _lastCaret;
 
   /// GlyphInfo-based caret placement, mirroring `TextPainter.
   /// _computeCaretMetrics` (provenance in the library doc comment): anchor
@@ -622,16 +626,20 @@ class ParagraphGeometry {
   /// upstream-like one — except at the very start of the text or right
   /// after a hard line break, which always anchor downstream (there is no
   /// "previous" grapheme on this line to trail).
-  (int, bool) _caretAnchor(int viewOffset, int assoc) => switch (viewOffset) {
-        0 => (0, true),
-        _ when assoc >= 0 => (viewOffset, true),
-        _ when _isNewlineBefore(viewOffset) => (viewOffset, true),
-        _ => (viewOffset - 1, false),
-      };
-
   _CaretMetrics _caretMetrics(int viewOffset, int assoc) {
-    final (anchorOffset, leading) = _caretAnchor(viewOffset, assoc);
-    return _caretMetricsAt(anchorOffset, leading);
+    final last = _lastCaret;
+    if (last != null && last.$1 == viewOffset && last.$2 == assoc) {
+      return last.$3;
+    }
+    final (int anchorOffset, bool leading) = switch (viewOffset) {
+      0 => (0, true),
+      _ when assoc >= 0 => (viewOffset, true),
+      _ when _isNewlineBefore(viewOffset) => (viewOffset, true),
+      _ => (viewOffset - 1, false),
+    };
+    final result = _caretMetricsAt(anchorOffset, leading);
+    _lastCaret = (viewOffset, assoc, result);
+    return result;
   }
 
   _CaretMetrics _caretMetricsAt(int anchorOffset, bool leading) {
@@ -661,6 +669,7 @@ class ParagraphGeometry {
     };
     final box = anchorToLeft ? boxes.first : boxes.last;
     return _CaretMetrics(
+        glyphStart: range.start,
         x: anchorToLeft ? box.left : box.right,
         top: box.top,
         bottom: box.bottom);
@@ -693,7 +702,8 @@ class ParagraphGeometry {
     final trailingLtr = info.writingDirection == TextDirection.ltr;
     final box = trailingLtr ? boxes.last : boxes.first;
     final x = trailingLtr ? box.right : box.left;
-    return _CaretMetrics(x: x, top: box.top, bottom: box.bottom);
+    return _CaretMetrics(
+        glyphStart: lastGraphemeStart, x: x, top: box.top, bottom: box.bottom);
   }
 
   // --- Selection rects -----------------------------------------------------
@@ -1287,9 +1297,14 @@ class ParagraphGeometry {
 
 /// One caret's geometric anchor: an x-coordinate and a vertical span.
 final class _CaretMetrics {
-  const _CaretMetrics(
-      {required this.x, required this.top, required this.bottom});
+  const _CaretMetrics({
+    required this.glyphStart,
+    required this.x,
+    required this.top,
+    required this.bottom,
+  });
 
+  final int glyphStart;
   final double x;
   final double top;
   final double bottom;

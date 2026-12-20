@@ -5032,10 +5032,13 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
             : caret.top - geometry.caretRect(offset, assoc: assoc).value.top;
         final baseline = run.baseline + dy;
         final center = baseline + (metrics.descent - metrics.ascent) / 2;
-        final lineTop = caret.top + run.strutTopOffset;
+        final strut = run.emptyStrut;
+        final lineTop = strut == null ? caret.top : caret.top + strut.top;
+        final lineBottom =
+            strut == null ? caret.bottom : caret.top + strut.bottom;
         final half = math.min(
           (metrics.ascent + metrics.descent) / 2,
-          math.min(center - lineTop, caret.bottom - center),
+          math.min(center - lineTop, lineBottom - center),
         );
         if (half > 0) {
           return Rect.fromCenter(

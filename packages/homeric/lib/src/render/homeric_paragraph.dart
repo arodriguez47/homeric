@@ -1053,7 +1053,7 @@ class RenderHomericParagraph extends RenderBox
   /// reads become asserts. Paint-only rebuilds do not increment it.
   int get layoutGeneration => _layoutGeneration;
 
-  /// The style used to shape a run, including its inherited base. A host
+  /// The typography used to shape a run, including its inherited base. A host
   /// can supply the actual font through paintStyler. Read the captured
   /// value without calling the host again during a geometry query.
   @internal
@@ -1063,9 +1063,29 @@ class RenderHomericParagraph extends RenderBox
     if (segment is! TextSegment<TextStyle>) return base;
     // A layout cache hit without a styler reuses the source styles.
     final style = _livePaintStyles?[segmentIndex] ?? segment.style;
-    // ParagraphBuilder pushes this style on top of the base. Unset fields
-    // inherit even when TextStyle.merge would replace the entire style.
-    return base.merge(style.inherit ? style : style.copyWith(inherit: true));
+    // ParagraphBuilder pushes the family and fallbacks as one list.
+    // Their getters already qualify package fonts. TextStyle.merge can
+    // prefix a local font with the base package or discard inherited
+    // fields on a sparse run with inherit: false.
+    final fallbacks = style.fontFamilyFallback;
+    final hasFonts =
+        style.fontFamily != null || (fallbacks?.isNotEmpty ?? false);
+    return TextStyle(
+      fontFamily: hasFonts ? style.fontFamily : base.fontFamily,
+      fontFamilyFallback: hasFonts ? fallbacks : base.fontFamilyFallback,
+      fontSize: style.fontSize ?? base.fontSize,
+      fontWeight: style.fontWeight ?? base.fontWeight,
+      fontStyle: style.fontStyle ?? base.fontStyle,
+      fontFeatures: style.fontFeatures ?? base.fontFeatures,
+      fontVariations: style.fontVariations ?? base.fontVariations,
+      textBaseline: style.textBaseline ?? base.textBaseline,
+      letterSpacing: style.letterSpacing ?? base.letterSpacing,
+      wordSpacing: style.wordSpacing ?? base.wordSpacing,
+      height: style.height ?? base.height,
+      leadingDistribution:
+          style.leadingDistribution ?? base.leadingDistribution,
+      locale: style.locale ?? base.locale,
+    );
   }
 
   /// What the last layout put where: the box size, the source it shaped

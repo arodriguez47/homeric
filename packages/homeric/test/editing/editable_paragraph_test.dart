@@ -3494,8 +3494,8 @@ void main() {
   });
 
   group('caretMetrics', () {
-    testWidgets('a sparse run uses the base font and its own weight',
-        (tester) async {
+    Future<TextStyle> caretStyle(WidgetTester tester,
+        {required TextStyle base, required TextStyle run}) async {
       final controller = HomericEditorController(document: _document('abc'));
       final session = HomericTextInputSession(controller: controller);
       final focus = FocusNode();
@@ -3508,11 +3508,8 @@ void main() {
         inputSession: session,
         blockId: 'b',
         focusNode: focus,
-        baseStyle: const TextStyle(fontSize: 20, fontFamily: 'Ahem'),
-        resolveStyle: (_) => const TextStyle(
-          inherit: false,
-          fontWeight: FontWeight.bold,
-        ),
+        baseStyle: base,
+        resolveStyle: (_) => run,
         caretMetrics: (style, _) {
           seen = style;
           return null;
@@ -3520,9 +3517,46 @@ void main() {
       )));
       focus.requestFocus();
       await tester.pump();
-      expect(seen?.fontSize, 20);
-      expect(seen?.fontFamily, 'Ahem');
-      expect(seen?.fontWeight, FontWeight.bold);
+      return seen!;
+    }
+
+    testWidgets('a sparse run uses the base font and its own weight',
+        (tester) async {
+      final style = await caretStyle(
+        tester,
+        base: const TextStyle(
+          fontSize: 20,
+          fontFamily: 'Body',
+          fontFamilyFallback: ['Other'],
+          package: 'fonts',
+        ),
+        run: const TextStyle(inherit: false, fontWeight: FontWeight.bold),
+      );
+      expect(style.fontSize, 20);
+      expect(style.fontFamily, 'packages/fonts/Body');
+      expect(style.fontFamilyFallback, ['packages/fonts/Other']);
+      expect(style.fontWeight, FontWeight.bold);
+    });
+
+    testWidgets('a local run keeps its family inside a packaged font',
+        (tester) async {
+      final style = await caretStyle(
+        tester,
+        base: const TextStyle(
+          fontFamily: 'Body',
+          package: 'fonts',
+          fontSize: 20,
+          fontWeight: FontWeight.bold,
+        ),
+        run: const TextStyle(
+          fontFamily: 'Ahem',
+          fontFamilyFallback: ['Fallback'],
+        ),
+      );
+      expect(style.fontFamily, 'Ahem');
+      expect(style.fontFamilyFallback, ['Fallback']);
+      expect(style.fontSize, 20);
+      expect(style.fontWeight, FontWeight.bold);
     });
 
     testWidgets('a caret inside a grapheme follows its normalized position',

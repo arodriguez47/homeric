@@ -41,8 +41,9 @@ final class MarkerStrokeSpec {
 }
 
 /// The two shapes one stroke paints over [rect]: the [body], and the
-/// shorter [overlap] where the pen went back over it (null on a stroke too
-/// short to double back on).
+/// shorter [overlap] where the pen went back over it (null on a stroke
+/// under 80 to 120 pixels, such as the end of a highlight that wrapped
+/// onto a new line, where the patch would read as a second coat).
 typedef MarkerStrokeShape = ({Path body, Path? overlap});
 
 /// The marker shape over one line's [rect], the glyphs' ink box.
@@ -75,7 +76,9 @@ MarkerStrokeShape markerStrokeShape(Rect rect, {int seed = 0}) {
   // right of the bottom one, so both ends are cut on a slant.
   final slant = math.min(math.min(band * 0.32, 6.0), width * 0.2);
   // Where the pen doubles back: over the start or the end, for 40 to 60
-  // pixels (at most a third of a short stroke), a little narrower.
+  // pixels (at most a third of the stroke), a little narrower. Only on a
+  // stroke at least twice that long: over a word or two the patch covers
+  // most of it and reads as a second coat, not a darker pass.
   final reachPx = 40 + random.nextDouble() * 20;
   final atStart = random.nextBool();
   final inset = 0.12 + random.nextDouble() * 0.1;
@@ -96,7 +99,7 @@ MarkerStrokeShape markerStrokeShape(Rect rect, {int seed = 0}) {
   );
 
   Path? overlap;
-  if (width > 36) {
+  if (width >= reachPx * 2) {
     final reach = math.min(reachPx, width / 3);
     overlap = _band(
       left: atStart ? left + 0.5 : right - reach,

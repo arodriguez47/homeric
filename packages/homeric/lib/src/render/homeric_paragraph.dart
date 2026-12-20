@@ -618,6 +618,7 @@ class RenderHomericParagraph extends RenderBox
   ui.Paragraph? _intrinsicsParagraph;
   ui.Paragraph? _lineTemplate;
   List<PlaceholderDimensions>? _liveDimensions;
+  // Indexed by segment, with an empty style for each inline slot.
   List<TextStyle>? _livePaintStyles;
   List<PlaceholderDimensions>? _intrinsicsDimensions;
   bool _rebuildForPaint = false;
@@ -903,7 +904,9 @@ class RenderHomericParagraph extends RenderBox
       <TextStyle>[
         for (final segment in source.segments)
           if (segment case final TextSegment<TextStyle> text)
-            _paintStyler?.call(text) ?? text.style,
+            _paintStyler?.call(text) ?? text.style
+          else
+            const TextStyle(),
       ];
 
   static RenderComparison _comparePaintStyles(
@@ -956,6 +959,7 @@ class RenderHomericParagraph extends RenderBox
           builder.addText(text.text);
           builder.pop();
         case final SlotSegment<TextStyle> slot:
+          resolvedStyles?.add(const TextStyle());
           final dims = dimensions[slot.slotIndex];
           if (_isGlued(slot)) {
             // One view unit, like the placeholder it stands in for.
@@ -1049,6 +1053,41 @@ class RenderHomericParagraph extends RenderBox
   /// reads become asserts. Paint-only rebuilds do not increment it.
   int get layoutGeneration => _layoutGeneration;
 
+  /// The typography used to shape a run, including its inherited base. A host
+  /// can supply the actual font through paintStyler. Read the captured
+  /// value without calling the host again during a geometry query.
+  @internal
+  TextStyle shapedStyleAt(int segmentIndex) {
+    final base = _baseStyle ?? const TextStyle();
+    final segment = _source.segments[segmentIndex];
+    if (segment is! TextSegment<TextStyle>) return base;
+    // A layout cache hit without a styler reuses the source styles.
+    final style = _livePaintStyles?[segmentIndex] ?? segment.style;
+    // ParagraphBuilder pushes the family and fallbacks as one list.
+    // Their getters already qualify package fonts. TextStyle.merge can
+    // prefix a local font with the base package or discard inherited
+    // fields on a sparse run with inherit: false.
+    final fallbacks = style.fontFamilyFallback;
+    final hasFonts =
+        style.fontFamily != null || (fallbacks?.isNotEmpty ?? false);
+    return TextStyle(
+      fontFamily: hasFonts ? style.fontFamily : base.fontFamily,
+      fontFamilyFallback: hasFonts ? fallbacks : base.fontFamilyFallback,
+      fontSize: style.fontSize ?? base.fontSize,
+      fontWeight: style.fontWeight ?? base.fontWeight,
+      fontStyle: style.fontStyle ?? base.fontStyle,
+      fontFeatures: style.fontFeatures ?? base.fontFeatures,
+      fontVariations: style.fontVariations ?? base.fontVariations,
+      textBaseline: style.textBaseline ?? base.textBaseline,
+      letterSpacing: style.letterSpacing ?? base.letterSpacing,
+      wordSpacing: style.wordSpacing ?? base.wordSpacing,
+      height: style.height ?? base.height,
+      leadingDistribution:
+          style.leadingDistribution ?? base.leadingDistribution,
+      locale: style.locale ?? base.locale,
+    );
+  }
+
   /// What the last layout put where: the box size, the source it shaped
   /// (view text, view map and styled segments, so a fold that moves which
   /// document offset sits where counts), each line's metrics and each
@@ -1113,6 +1152,15 @@ class RenderHomericParagraph extends RenderBox
   /// The height of one line in the base style — the caret-capable line
   /// height for empty view text, from the space-glyph template.
   double get preferredLineHeight => _template.height;
+
+  /// An empty block has a rounded layout height. For the painted caret,
+  /// use both fractional strut edges as for the first real glyph.
+  @internal
+  ui.TextBox? get preferredLineStrut {
+    final boxes = _template.getBoxesForRange(0, 1,
+        boxHeightStyle: ui.BoxHeightStyle.strut);
+    return boxes.firstOrNull;
+  }
 
   /// The alphabetic baseline of one line in the base style — the
   /// caret-capable baseline for empty view text.

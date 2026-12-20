@@ -1744,3 +1744,15 @@ When a keyboard changes the space available for writing, call `preserveVisibleCa
 After a width change, measured paragraph heights can move the scroll anchor one frame after the first layout. Revealing the caret too early let that second adjustment push the last line above the screen. Let the queued height corrections settle before revealing it. On a phone, rotate with the keyboard up and check the whole line *before* typing. A keystroke can hide the bug by triggering another reveal.
 
 An explicit jump back to a draft changes the scroll offset one frame before the caret paints at that offset. If the keyboard shrinks the viewport in that frame, the old rectangle still looks offscreen. Recheck the requested line after the jump, only while the selection and scroll position still match.
+
+## Engineer — 2026-12-19 — Fit the painted caret to the visible text
+
+A line box includes the space between lines. Size the visible stroke from the resolved font, text scale and alphabetic baseline. Keep the full line geometry for input, selection and scrolling. At a soft wrap, use the same affinity for the baseline, run and insertion point. A folded, empty heading needs its heading style before the first letter.
+
+In Tayar, adding a LayoutBuilder only when a paragraph became a heading replaced the editor and lost the caret for a frame. Keep the editable paragraph under a stable parent. Check the first frame after typing the heading prefix, entering the first letter and deleting it.
+
+A stroke centered on the tallest capital can leave the small capitals beside it at the bottom. Use the active face’s x-height and the local baseline to center the stroke on the smaller letters across styles. When the line limits its height, trim both ends by the same amount. Check the gaps above and below an x at different text scales. Comparing caret heights alone misses a displaced center.
+
+On an empty line, the space template and its first typed letter have the same fractional strut bounds. Using the rounded paragraph height for the empty stroke changed its height by nearly a pixel on the first letter in OpenDyslexic. Use the template’s strut box for paint and leave the input rectangle alone.
+
+A host may supply a placeholder in `resolveStyle` and the actual font in `paintStyler`. Use the style captured during shaping, including inherited font fields. Keep its index aligned with inline slots and take the run from the glyph used for placement. An offset inside a combining accent may advance into another run. Test a font change without changing the text and compare both sides of an accent.

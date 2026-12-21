@@ -476,8 +476,13 @@ final class HomericMarkDeletes extends HomericWritingFeature {
     final text = block.text;
     var from = edit.start;
     var to = edit.end;
+    var inserted = edit.text;
     var before = '';
     var after = '';
+    // Keep exposed spaces separate until all enclosing marks are restored.
+    // A space between ++ and ** would reveal the outer comment delimiters.
+    var leftSpaces = '';
+    var rightSpaces = '';
     if (syntax.comments && text.startsWith('%%', from)) {
       for (final line in HomericMarkScan(text).commentLines) {
         if (line.start == from && to >= line.bodyStart && to < line.end) {
@@ -494,6 +499,38 @@ final class HomericMarkDeletes extends HomericWritingFeature {
           (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
     for (final pair in pairs) {
       if (to <= pair.openStart || from >= pair.closeEnd) continue;
+      // An aside or strike cannot start or end with whitespace. Keep
+      // pasted words inside the mark and put their outer spaces outside.
+      if (inserted.isNotEmpty &&
+          from >= pair.openEnd &&
+          to <= pair.closeStart &&
+          (from == pair.openEnd || to == pair.closeStart) &&
+          (text.startsWith('++', pair.openStart) ||
+              text.startsWith('~~', pair.openStart))) {
+        if (inserted.trim().isNotEmpty) {
+          if (from == pair.openEnd) {
+            final n = inserted.length - inserted.trimLeft().length;
+            if (n > 0) {
+              from = pair.openStart;
+              inserted = inserted.replaceRange(
+                  n, n, text.substring(from, pair.openEnd));
+            }
+          }
+          if (to == pair.closeStart) {
+            final n = inserted.trimRight().length;
+            if (n < inserted.length) {
+              to = pair.closeEnd;
+              inserted = inserted.replaceRange(
+                  n, n, text.substring(pair.closeStart, to));
+            }
+          }
+          continue;
+        }
+        // A replacement made entirely of spaces has the same exposed
+        // edges as deleting the words. Reopen any remaining text below.
+        if (from == pair.openEnd) from = pair.openStart;
+        if (to == pair.closeStart) to = pair.closeEnd;
+      }
       if (from <= pair.openEnd && to >= pair.closeStart) {
         if (from == pair.openEnd &&
             to == pair.closeStart &&
@@ -510,13 +547,14 @@ final class HomericMarkDeletes extends HomericWritingFeature {
         final tail = text.substring(to, pair.closeStart);
         final spaces = tail.length - tail.trimLeft().length;
         if (from > pair.openStart &&
-            (from != pair.openEnd || spaces == 0 || edit.text.isNotEmpty)) {
+            (from != pair.openEnd ||
+                (spaces == 0 && rightSpaces.isEmpty) ||
+                edit.text.isNotEmpty)) {
           continue;
         }
         if (from == pair.openEnd) from = pair.openStart;
-        after = tail.substring(0, spaces) +
-            text.substring(pair.openStart, pair.openEnd) +
-            after;
+        rightSpaces += tail.substring(0, spaces);
+        after = text.substring(pair.openStart, pair.openEnd) + after;
         to += spaces;
       } else if (to >= pair.closeStart && from <= pair.closeStart) {
         // Space before an unselected note belongs on its original side
@@ -525,7 +563,9 @@ final class HomericMarkDeletes extends HomericWritingFeature {
         final head = text.substring(pair.openEnd, from);
         final spaces = head.substring(head.trimRight().length);
         if (to < pair.closeEnd &&
-            (to != pair.closeStart || spaces.isEmpty || edit.text.isNotEmpty)) {
+            (to != pair.closeStart ||
+                (spaces.isEmpty && leftSpaces.isEmpty) ||
+                edit.text.isNotEmpty)) {
           continue;
         }
         // Clearing an inline note leaves its passage marked, like saving
@@ -534,13 +574,14 @@ final class HomericMarkDeletes extends HomericWritingFeature {
             pair.noteStart != null &&
             (noteMarkers?.call() ?? true);
         if (to == pair.closeStart) to = pair.closeEnd;
-        before += (clearNote
-                ? '}}'
-                : text.substring(pair.closeStart, pair.closeEnd)) +
-            spaces;
+        before +=
+            clearNote ? '}}' : text.substring(pair.closeStart, pair.closeEnd);
+        leftSpaces = spaces + leftSpaces;
         from -= spaces.length;
       }
     }
+    before += leftSpaces;
+    after = rightSpaces + after;
     if (from == edit.start &&
         to == edit.end &&
         before.isEmpty &&
@@ -550,11 +591,11 @@ final class HomericMarkDeletes extends HomericWritingFeature {
     final changed = controller.applyBlockEditBatch(
       blockId: block.id,
       edits: [
-        CanonicalTextEdit(from, to, '$before${edit.text}$after',
+        CanonicalTextEdit(from, to, '$before$inserted$after',
             attributes: edit.attributes)
       ],
       selection:
-          BlockTextSelection.collapsed(from + before.length + edit.text.length),
+          BlockTextSelection.collapsed(from + before.length + inserted.length),
     );
     return changed
         ? HomericCommandInterception.handled

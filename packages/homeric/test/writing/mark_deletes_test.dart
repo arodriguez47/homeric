@@ -59,6 +59,14 @@ void main() {
         '==ab== ++cd++',
         '{{**ab** cd|Why}}',
         '++ab **cd**++',
+        '++**ab cd**++',
+        '~~==ab cd==~~',
+        '**++ab cd++**',
+        '++==**ab cd**==++',
+        '~~**ab  cd**~~',
+        '++**ab cd** ef++',
+        '++ef **ab cd**++',
+        '{{++**ab cd**++|Why}}',
         '{{ab ++cd++|Why}}',
         '++ab++ ==cd==',
         '%% ab cd',
@@ -100,6 +108,52 @@ void main() {
               expect(textOf(editor), text, reason: reason);
             }
           }
+        }
+      }
+    });
+
+    test('exposed spaces stay outside both ends of a nested aside', () {
+      const text = 'Q ++**ab cd**++ Z';
+      for (final (anchor, head, expected, caret) in [
+        (0, 8, ' ++**cd**++ Z', 0),
+        (6, 8, 'Q  ++**cd**++ Z', 2),
+        (17, 9, 'Q ++**ab**++ ', 13),
+        (11, 9, 'Q ++**ab**++  Z', 13),
+      ]) {
+        final editor = controllerFor(text, 0, visible: true);
+        final base = editor.document.positionAt(0, 0);
+        final range =
+            HomericSelection(anchor: base + anchor, head: base + head);
+        editor.setSelection(range, navigation: true);
+        expect(editor.deleteBackward(), isTrue);
+        expect(textOf(editor), expected);
+        expect(caretOf(editor), caret);
+        expect(editor.undo(), isTrue);
+        expect(textOf(editor), text);
+        expect(editor.selection, range);
+      }
+    });
+
+    test('pasted edge spaces do not expose comments or strikethrough', () {
+      for (final mark in ['++', '~~']) {
+        final text = 'Q ${mark}ab cd$mark Z';
+        for (final (from, to, insert, expected) in [
+          (4, 6, ' one', 'Q  ${mark}one cd$mark Z'),
+          (7, 9, 'two ', 'Q ${mark}ab two$mark  Z'),
+          (4, 9, ' one ', 'Q  ${mark}one$mark  Z'),
+          (4, 9, ' ', 'Q   Z'),
+          (4, 6, ' ', 'Q   ${mark}cd$mark Z'),
+          (7, 9, ' ', 'Q ${mark}ab$mark   Z'),
+        ]) {
+          final editor = controllerFor(text, 0, visible: true);
+          final base = editor.document.positionAt(0, 0);
+          final range = HomericSelection(anchor: base + from, head: base + to);
+          editor.setSelection(range, navigation: true);
+          expect(editor.replaceSelection(insert), isTrue);
+          expect(textOf(editor), expected);
+          expect(editor.undo(), isTrue);
+          expect(textOf(editor), text);
+          expect(editor.selection, range);
         }
       }
     });

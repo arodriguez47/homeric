@@ -1569,6 +1569,8 @@ class HomericEditorController extends ChangeNotifier {
         nextComposing != _composing;
     if (!changed) return false;
 
+    // An input client can place the caret without changing the document.
+    _navigationOrigin = null;
     if (tx.docChanged) {
       _document = result.doc;
       _decorations = _decorations.map(result.mapping, result.changes);
@@ -2060,6 +2062,8 @@ class HomericEditorController extends ChangeNotifier {
       );
 
   void _restore(_EditorSnapshot snapshot) {
+    // Decoration-only history restores a selection on the same document.
+    _navigationOrigin = null;
     _document = snapshot.document;
     _decorations = snapshot.decorations;
     _selection = snapshot.selection;

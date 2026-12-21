@@ -147,6 +147,42 @@ void main() {
     expect(editor.navigationOrigin, isNull);
   }, variant: desktops);
 
+  testWidgets('Select All includes leading folded source for replacement',
+      (tester) async {
+    for (final text in [
+      '==blue== sky',
+      '++**blue sky**++',
+      '^[map]First word',
+      '- First item',
+      '{{blue|why}} sky',
+    ]) {
+      final editor = await open(tester, text, navigateVisibleText: true);
+      final start = editor.document.positionAt(0, 0);
+      // Move off the opening mark so its source is folded before Select All.
+      editor.setSelection(HomericSelection.collapsed(start + text.length));
+      await tester.pump();
+      expect(paragraph(tester).source.viewText, isNot(text), reason: text);
+      Actions.invoke(
+        tester.element(find.byType(HomericParagraph)),
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pump();
+      expect(editor.selection!.start, start, reason: text);
+      expect(editor.selection!.end, start + text.length, reason: text);
+      final all = editor.selection;
+      expect(editor.replaceSelection('New'), isTrue);
+      expect(editor.document.blocks.single.text, 'New', reason: text);
+      expect(editor.undo(), isTrue);
+      expect(editor.document.blocks.single.text, text);
+      expect(editor.selection, all);
+      expect(editor.deleteBackward(), isTrue);
+      expect(editor.document.blocks.single.text, isEmpty, reason: text);
+      expect(editor.undo(), isTrue);
+      expect(editor.document.blocks.single.text, text);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('a caret deliberately inside the source still reveals the note',
       (tester) async {
     final editor = await open(tester, 'a^[map]b');

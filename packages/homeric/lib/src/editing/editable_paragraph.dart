@@ -2113,10 +2113,12 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
   Object? _selectAll() {
     final block = _block;
     if (block == null) return null;
-    _setLocalSelection(
-      0,
-      block.contentLength,
-      affinity: HomericCaretAffinity.downstream,
+    // Select All owns the complete source range. Arrow extension may
+    // move an anchor past hidden markup at the start of the paragraph.
+    final start = _controller.globalPositionForBlockOffset(widget.blockId, 0);
+    _controller.setSelection(
+      HomericSelection(anchor: start, head: start + block.contentLength),
+      navigation: true,
       resetPreferredX: true,
     );
     return null;

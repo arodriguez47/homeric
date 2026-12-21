@@ -884,10 +884,15 @@ class HomericEditorController extends ChangeNotifier {
   }) {
     if (_mutationUnavailable) return false;
     final nextPreferredX = resetPreferredX ? null : preferredX ?? _preferredX;
+    // Direct placement can change mark visibility at the same offset.
+    // A blocked arrow leaves the current navigation run alone.
+    final endsNavigation = !navigation && _navigationOrigin != null;
     if (_compositionStart != null ||
         _composing != null ||
         !_isValidSelection(_document, value) ||
-        (value == _selection && nextPreferredX == _preferredX)) {
+        (value == _selection &&
+            nextPreferredX == _preferredX &&
+            !endsNavigation)) {
       return false;
     }
     _navigationOrigin = navigation && navigateVisibleText

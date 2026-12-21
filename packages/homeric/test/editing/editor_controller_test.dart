@@ -23,6 +23,35 @@ void main() {
       expect(controller.preferredX, isNull);
     });
 
+    test('direct placement at the same offset ends navigation once', () {
+      final doc = _document(['abc']);
+      final start = HomericSelection.collapsed(doc.positionAt(0, 0));
+      final middle = HomericSelection.collapsed(doc.positionAt(0, 1));
+      final controller = HomericEditorController(
+        document: doc,
+        selection: start,
+        navigateVisibleText: true,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.setSelection(start, navigation: true), isFalse);
+      expect(controller.navigationOrigin, isNull);
+      controller.setSelection(middle, navigation: true, preferredX: 20);
+      expect(controller.navigationOrigin, start);
+
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+      expect(controller.setSelection(middle, navigation: true), isFalse);
+      expect(controller.navigationOrigin, start);
+      expect(controller.setSelection(controller.selection), isTrue);
+      expect(controller.navigationOrigin, isNull);
+      expect(controller.preferredX, 20);
+      expect(controller.setSelection(middle), isFalse);
+      expect(notifications, 1);
+
+      controller.setSelection(start, navigation: true);
+      expect(controller.navigationOrigin, middle);
+    });
+
     test('converts only positions in the requested block', () {
       final doc = _document(['one', 'two']);
       final controller = HomericEditorController(document: doc);

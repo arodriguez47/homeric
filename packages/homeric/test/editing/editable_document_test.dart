@@ -3034,10 +3034,12 @@ void main() {
       const BlockTextSelection(anchor: 0, head: 1),
     );
     expect(key.currentState!.isBlockFullySelected('block-1'), isTrue);
-    expect(
-      find.byKey(const ValueKey('homeric-empty-selection-block-1')),
-      findsOneWidget,
-    );
+    final blank = find.byKey(const ValueKey('homeric-empty-selection-block-1'));
+    expect(blank, findsOneWidget);
+    final blankSize = tester.getSize(blank);
+    expect(blankSize.width, greaterThan(0));
+    expect(blankSize.width, lessThanOrEqualTo(blankSize.height),
+        reason: 'one selected line break should not tint the entire column');
 
     controller.setSelection(HomericSelection(
       anchor: document.positionAt(2, 1),
@@ -3132,7 +3134,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       }
       await tester.pump();
-      _expectSelectionHead(controller, blockId: 'block-1', offset: 0);
+      _expectSelectionHead(controller, blockId: 'block-1', offset: 1);
       expect(controller.selection!.isCollapsed, !extend);
       if (extend) expect(controller.selection!.anchor, anchor);
       final preferredX = controller.preferredX;
@@ -3144,7 +3146,8 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       }
       await tester.pump();
-      _expectSelectionHead(controller, blockId: 'block-0', offset: 2);
+      _expectSelectionHead(controller, blockId: 'block-0', offset: 1);
+      expect(controller.selection!.isCollapsed, isTrue);
       expect(controller.preferredX, preferredX);
       if (extend) expect(controller.selection!.anchor, anchor);
     });
@@ -3184,11 +3187,34 @@ void main() {
         }
         await tester.pump();
         _expectSelectionHead(controller,
-            blockId: 'block-$index', offset: index == 0 ? 2 : 0);
+            blockId: 'block-$index', offset: index == 0 || index == 3 ? 1 : 0);
         if (extend) expect(controller.selection!.anchor, anchor);
       }
     });
   }
+
+  testWidgets(
+      'vertical movement restores the original column after a short line',
+      (tester) async {
+    final document = _document(['abcdef', 'x', 'ghijkl']);
+    final controller = HomericEditorController(document: document);
+    final session = HomericTextInputSession(controller: controller);
+    addTearDown(session.dispose);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_editableDocument(controller, session));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('homeric-editable-block-0')));
+    controller
+        .setSelection(HomericSelection.collapsed(document.positionAt(0, 4)));
+    await tester.pump();
+    for (final (index, offset) in [(1, 1), (2, 4), (1, 1), (0, 4)]) {
+      final down = controller.selection!.head < document.positionAt(index, 0);
+      await tester.sendKeyEvent(
+          down ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      _expectSelectionHead(controller, blockId: 'block-$index', offset: offset);
+    }
+  });
 
   testWidgets('Down leaves a fully hidden paragraph from its canonical end',
       (tester) async {

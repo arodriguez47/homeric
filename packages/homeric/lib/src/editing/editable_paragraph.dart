@@ -1458,7 +1458,8 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
           ..._textSlotPieces(overlayContext, source, consumerGeometry),
           ..._selectionEndpointTargets(geometry),
           if (fullySelectedEmptyBlock)
-            Positioned.fill(
+            Positioned.fromRect(
+              rect: geometry.emptySelectionRect.value,
               child: IgnorePointer(
                 child: ColoredBox(
                   key: ValueKey<String>(
@@ -1529,6 +1530,47 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     );
 
     final shortcuts = <ShortcutActivator, Intent>{
+      // Flutter web normally hands these keys back to the browser. Its
+      // hidden input contains the entire markdown and has different line
+      // breaks. Navigate the painted text, including the sides of a marker.
+      if (kIsWeb)
+        for (final forward in const [false, true])
+          for (final shift in const [false, true]) ...{
+            SingleActivator(
+              forward
+                  ? LogicalKeyboardKey.arrowRight
+                  : LogicalKeyboardKey.arrowLeft,
+              shift: shift,
+            ): ExtendSelectionByCharacterIntent(
+                forward: forward, collapseSelection: !shift),
+            SingleActivator(
+              forward
+                  ? LogicalKeyboardKey.arrowRight
+                  : LogicalKeyboardKey.arrowLeft,
+              alt: _isApplePlatform,
+              control: !_isApplePlatform,
+              shift: shift,
+            ): _isApplePlatform && shift
+                ? ExtendSelectionToNextWordBoundaryOrCaretLocationIntent(
+                    forward: forward)
+                : ExtendSelectionToNextWordBoundaryIntent(
+                    forward: forward, collapseSelection: !shift),
+            if (_isApplePlatform)
+              SingleActivator(
+                forward
+                    ? LogicalKeyboardKey.arrowRight
+                    : LogicalKeyboardKey.arrowLeft,
+                meta: true,
+                shift: shift,
+              ): ExtendSelectionToLineBreakIntent(
+                  forward: forward, collapseSelection: !shift)
+            else
+              SingleActivator(
+                forward ? LogicalKeyboardKey.end : LogicalKeyboardKey.home,
+                shift: shift,
+              ): ExtendSelectionToLineBreakIntent(
+                  forward: forward, collapseSelection: !shift),
+          },
       // Browser text input knows only one paragraph, so document navigation
       // must reach our existing guarded movement action rather than the DOM.
       if (_documentHost != null) ...{
@@ -2223,13 +2265,41 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     required bool expanded,
   }) {
     final revealed = <Decoration>[];
+    // A folded superscript has a visible edge at the start of its source.
+    // Keep it folded at either edge and when selected whole. A caret or
+    // composition inside the source still opens it for editing.
+    late final markers = <int>{
+      for (final d in decorations)
+        if (d.kind == DecorationKind.widget && d.spec is HomericGluedSlot)
+          d.start,
+    };
+
+    bool holdsMarker(Decoration hide) {
+      if (selection == null || !isMarkdownMarkHideDecoration(hide)) {
+        return false;
+      }
+      final atEdge = selection.isCollapsed && selection.start == hide.start;
+      final covers = selection.start <= hide.start && selection.end >= hide.end;
+      return (atEdge || covers) && markers.contains(hide.start);
+    }
+
     for (final decoration in decorations) {
       if (decoration.kind != DecorationKind.replace) continue;
       // A marker the host draws elsewhere stays folded under a selection;
       // only a caret in it shows its source.
       // The document's selection, not this block's piece of it: one that
       // ends at this block's start reaches it as a collapsed piece.
-      final held = decoration.spec is HomericHeldUnderSelection && expanded;
+      final keepFolded = _controller.navigateVisibleText &&
+          isMarkdownMarkHideDecoration(decoration) &&
+          selection != null &&
+          (expanded &&
+                  selection.start <= decoration.start &&
+                  selection.end >= decoration.end ||
+              _controller.navigationOrigin != null &&
+                  selection.start == decoration.start);
+      final held = decoration.spec is HomericHeldUnderSelection && expanded ||
+          holdsMarker(decoration) ||
+          keepFolded;
       if ((!held &&
               _touches(decoration.start, decoration.end, selection?.start,
                   selection?.end)) ||
@@ -4332,38 +4402,21 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
           DocOffset(local.head),
           affinity: local.affinity,
           direction: intent.direction,
+          skipHidden: _controller.navigateVisibleText,
           preferredX: _controller.preferredX,
         )
         .value;
-    final crossesHorizontalBoundary =
-        intent.direction == CaretMovementDirection.left
-            ? local.head == 0 && result.position.value == local.head
-            : intent.direction == CaretMovementDirection.right
-                ? local.head == (_block?.contentLength ?? 0) &&
-                    result.position.value == local.head
-                : false;
-    final currentCaret = geometry
-        .caretRect(
-          DocOffset(local.head),
-          assoc: _assoc(local.affinity),
-        )
-        .value;
-    final blockRect = geometry.blockRect.value;
-    // Glyphless projections have no visual line to traverse, even when their
-    // canonical text is hidden by decorations. Their fallback caret height can
-    // differ from the layout height. The current geometry check above ensures
-    // this live paragraph still belongs to the same document/layout generation.
-    final hasNoVisualLines =
-        _renderParagraph!.layoutParagraph.numberOfLines == 0;
-    final crossesVerticalBoundary = switch (intent.direction) {
-      CaretMovementDirection.up =>
-        hasNoVisualLines || currentCaret.top <= blockRect.top + 0.5,
-      CaretMovementDirection.down =>
-        hasNoVisualLines || currentCaret.bottom >= blockRect.bottom - 0.5,
-      _ => false,
-    };
+    final target = result.position.value;
+    final map = _renderParagraph!.viewMap;
+    final sameEdge = local.head == target ||
+        _controller.navigateVisibleText &&
+            map.docToView(local.head) == map.docToView(target);
+    final crossesHorizontalBoundary = sameEdge &&
+        (intent.direction == CaretMovementDirection.left && target == 0 ||
+            intent.direction == CaretMovementDirection.right &&
+                target == geometry.docLength);
     if (documentHost != null &&
-        (crossesHorizontalBoundary || crossesVerticalBoundary) &&
+        (crossesHorizontalBoundary || result.atVerticalBoundary) &&
         documentHost.moveAcrossBlockBoundary(
           widget.blockId,
           intent.direction,
@@ -4372,7 +4425,8 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
         )) {
       return null;
     }
-    final anchor = intent.extend ? local.anchor : result.position.value;
+    if (crossesHorizontalBoundary && local.head != target) return null;
+    final anchor = intent.extend ? local.anchor : target;
     if (documentSelectionIsCrossBlock && intent.extend) {
       documentHost.setSelectionHead(
         widget.blockId,
@@ -4407,12 +4461,14 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
         )
         .value;
     final target = forward ? boundary.end.value : boundary.start.value;
+    // The end of one line and the start of the next share an offset.
+    // Face into the line we moved along so repeated commands stay there.
     _setLocalSelection(
       extend ? local.anchor : target,
       target,
       affinity: forward
-          ? HomericCaretAffinity.downstream
-          : HomericCaretAffinity.upstream,
+          ? HomericCaretAffinity.upstream
+          : HomericCaretAffinity.downstream,
       resetPreferredX: true,
     );
     return null;
@@ -4723,6 +4779,22 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
     double? preferredX,
     bool resetPreferredX = false,
   }) {
+    if (_controller.navigateVisibleText && anchor != head) {
+      // Starting to extend from a folded edge selects the next letter,
+      // never the invisible punctuation sharing the anchor. Reversing
+      // back to that edge must leave a collapsed selection.
+      final map = _renderParagraph?.viewMap;
+      if (map != null) {
+        final side = anchor < head ? 1 : -1;
+        final a = map.docToView(anchor, assoc: side);
+        final h = map.docToView(head, assoc: -side);
+        if (a == h) {
+          head = anchor;
+        } else {
+          anchor = map.viewToDoc(a, assoc: side);
+        }
+      }
+    }
     _controller.setSelection(
       HomericSelection(
         anchor:
@@ -4730,6 +4802,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
         head: _controller.globalPositionForBlockOffset(widget.blockId, head),
         affinity: affinity,
       ),
+      navigation: true,
       preferredX: preferredX,
       resetPreferredX: resetPreferredX,
     );
@@ -4939,6 +5012,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
       final boxes = geometry
           .rectsForRange(
             DocRange(DocOffset(start), DocOffset(end)),
+            heightStyle: ui.BoxHeightStyle.includeLineSpacingMiddle,
             widthStyle: ui.BoxWidthStyle.tight,
           )
           .value;

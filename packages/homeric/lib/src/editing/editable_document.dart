@@ -2272,21 +2272,49 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
         direction == CaretMovementDirection.up;
     final targetIndex = sourceIndex + (backward ? -1 : 1);
     if (targetIndex < 0 || targetIndex >= document.blockCount) return false;
-    final targetOffset =
-        backward ? document.blocks[targetIndex].contentLength : 0;
+    final targetBlock = document.blocks[targetIndex];
+    var targetOffset = backward ? targetBlock.contentLength : 0;
+    var affinity = backward
+        ? HomericCaretAffinity.upstream
+        : HomericCaretAffinity.downstream;
+    final vertical = direction == CaretMovementDirection.up ||
+        direction == CaretMovementDirection.down;
+    var column = preferredX ?? widget.controller.preferredX;
+    // Use the first/last visible line of a mounted neighbor. Keep the
+    // desired column through short and empty blocks, even across indents.
+    // An unmounted or non-text neighbor still has its canonical edge.
+    if (vertical && column != null) {
+      final from = _selectionHosts[blockId];
+      final to = _selectionHosts[targetBlock.id];
+      final origin = from?.globalRect();
+      final dest = to?.globalRect();
+      final sourceWidth = from?.blockGeometry?.call()?.blockRect?.width;
+      final geometry = to?.blockGeometry?.call();
+      final targetWidth = geometry?.blockRect?.width;
+      final edge = geometry?.caretRect(targetOffset, affinity: affinity);
+      if (origin != null &&
+          dest != null &&
+          edge != null &&
+          sourceWidth != null &&
+          sourceWidth > 0 &&
+          targetWidth != null &&
+          dest.width > 0) {
+        final globalX = origin.left + column * origin.width / sourceWidth;
+        column = (globalX - dest.left) * targetWidth / dest.width;
+        final hit = geometry?.positionForPoint(Offset(column, edge.center.dy));
+        if (hit != null) {
+          targetOffset = hit.offset;
+          affinity = hit.affinity;
+        }
+      }
+    }
     final target = document.positionAt(targetIndex, targetOffset);
     return _setDocumentSelection(
       extend ? selection.anchor : target,
       target,
-      affinity: backward
-          ? HomericCaretAffinity.upstream
-          : HomericCaretAffinity.downstream,
-      preferredX: direction == CaretMovementDirection.up ||
-              direction == CaretMovementDirection.down
-          ? preferredX ?? widget.controller.preferredX
-          : null,
-      resetPreferredX: direction == CaretMovementDirection.left ||
-          direction == CaretMovementDirection.right,
+      affinity: affinity,
+      preferredX: vertical ? column : null,
+      resetPreferredX: !vertical,
     );
   }
 
@@ -2360,6 +2388,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
   }) {
     final changed = widget.controller.setSelection(
       HomericSelection(anchor: anchor, head: head, affinity: affinity),
+      navigation: true,
       preferredX: preferredX,
       resetPreferredX: resetPreferredX,
     );

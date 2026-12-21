@@ -38,3 +38,13 @@ jobs:
 
       - name: Test
         run: melos run test
+
+      - name: Check keyboard navigation and selection in Chrome
+        working-directory: packages/homeric
+        run: >-
+          flutter test --no-pub --platform chrome
+          test/editing/keyboard_navigation_test.dart
+          test/render/geometry_test.dart
+          test/render/glued_slot_test.dart
+          test/render/paint_layers_test.dart
+          test/writing/mark_deletes_test.dart

@@ -1756,3 +1756,17 @@ A stroke centered on the tallest capital can leave the small capitals beside it 
 On an empty line, the space template and its first typed letter have the same fractional strut bounds. Using the rounded paragraph height for the empty stroke changed its height by nearly a pixel on the first letter in OpenDyslexic. Use the template’s strut box for paint and leave the input rectangle alone.
 
 A host may supply a placeholder in `resolveStyle` and the actual font in `paintStyler`. Use the style captured during shaping, including inherited font fields. Keep its index aligned with inline slots and take the run from the glyph used for placement. An offset inside a combining accent may advance into another run. Test a font change without changing the text and compare both sides of an accent.
+
+## Engineer — 2026-12-20 — Test folded text at each visible caret stop
+
+At a soft wrap, one insertion offset can have two line affinities. Several hidden offsets can also share a visible edge, while a glued superscript consumes one visible step. Walk the rendered stops in visual order, retain affinity for line commands, and check a round trip one key at a time. In Chrome, allowing the browser to move through its source-text input bypassed the rendered stops. A single Left moved the caret to the right when the source of a folded note opened.
+
+A selection wash must use the selected glyphs' actual width. A maximum-width line box included unselected space after a wrapped word. Preserve the advance of selected spaces, and give a selected empty paragraph one space. Check both the rendered range and the saved source after replacement, deletion and undo. A correct-looking highlight can hide an unbalanced delimiter.
+
+The shared checks live in `test/editing/keyboard_navigation_test.dart`, `test/render/glued_slot_test.dart` and `test/writing/mark_deletes_test.dart` in Homeric. Test folded text and deliberately opened source separately in both the VM and Chrome.
+
+## Engineer — 2026-12-20 — Reflow a drop cap from its natural first line
+
+A second-line spacer can force the very break a later layout is trying to measure. In Tayar a Library card widened in small steps kept the break from its narrowest width. Shape the opening once with only the first indent, count the real width of inline markers, and reuse a break only while the measure, face and opening still agree. Keep an opening quote inside the clipped viewport when the text has no margin.
+
+Test the same mounted paragraph across several widths, a same-length edit that changes glyph widths, and a fresh paragraph at the destination width. Check where the first glyph of line two paints on the first frame and after layout settles. Tayar's `test/drop_cap_reflow_test.dart` covers those cases.

@@ -22,6 +22,10 @@ These are the same in every app. Change them here, then re-pin each app.
 - **Washes** (`render/paint_layers.dart`, `SolidWashSpec`): a wash stays
   inside the line's box and never reaches under the next line. An ink-only
   wash tints the glyphs, not the ground, so paper grain shows through.
+- **Text selection** (`render/paragraph_geometry.dart`): a word ends at
+  its last letter. A selected space keeps its own width. Wrapped lines meet
+  vertically, and a selected blank paragraph marks one space. A superscript
+  stays visible when selected and takes one arrow press to cross.
 - **Focus dimming** (`writing/focus_dim.dart`): section, paragraph, line or
   sentence stays bright; the rest fades as a paint-only wash. The words
   never move when dimming turns on or off.
@@ -35,6 +39,9 @@ These are the same in every app. Change them here, then re-pin each app.
 - **Marks while writing** (`writing/syntax_decorations.dart`): hidden bold
   and italic marks show while the caret is in the word; `==highlight==`,
   `[[links]]` and the rest of the shared syntax read the same in both apps.
+  A host using visible-text navigation keeps folded delimiters closed
+  during arrow travel and selection. Explicitly opened source stays
+  editable. Deleting toward a folded footnote first selects its marker.
 - **OpenType features** (`writing/typography.dart`, `HomericTypography`):
   which ligatures, figures and kerning a writing surface asks for.
 - **Measure** (`writing/writing_width.dart`): Narrow 520, Standard 640,

@@ -100,7 +100,8 @@ void main() {
         () => const SizedBox(width: 30, height: 12),
       );
 
-      await tester.tap(mounted.slot);
+      // The paragraph owns this hit. The decorative child ignores it.
+      await tester.tapAt(tester.getCenter(mounted.slot));
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(mounted.controller.selection, isNotNull);
@@ -776,6 +777,53 @@ void main() {
     expect(controller.selection, const HomericSelection.collapsed(3));
     expect(controller.preferredX, isNull);
   });
+
+  testWidgets('Command arrows stop on the requested side of a soft wrap',
+      (tester) async {
+    final controller = HomericEditorController(document: _document('abcdef'));
+    final session = HomericTextInputSession(controller: controller);
+    addTearDown(session.dispose);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_harness(
+      HomericEditableParagraph(
+        controller: controller,
+        inputSession: session,
+        blockId: 'b',
+        resolveStyle: (_) => _style,
+      ),
+      width: 30,
+    ));
+    await tester.pump();
+    await tester.tap(find.byType(HomericEditableParagraph));
+    await tester.pump();
+    for (final forward in [true, false]) {
+      final start = controller.document.positionAt(0, forward ? 1 : 3);
+      controller.setSelection(HomericSelection.collapsed(start));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      for (var repeat = 0; repeat < 2; repeat++) {
+        await tester.sendKeyEvent(forward
+            ? LogicalKeyboardKey.arrowRight
+            : LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(
+            controller.selection!.head, controller.document.positionAt(0, 2));
+        expect(
+            controller.selection!.affinity,
+            forward
+                ? HomericCaretAffinity.upstream
+                : HomericCaretAffinity.downstream);
+      }
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      // The next ordinary key must advance even from the upstream side.
+      await tester.sendKeyEvent(forward
+          ? LogicalKeyboardKey.arrowRight
+          : LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(controller.selection!.head,
+          controller.document.positionAt(0, forward ? 3 : 1));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('vertical arrows retain preferred x and Shift fixes the anchor',
       (tester) async {

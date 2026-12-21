@@ -34,6 +34,72 @@ List<int> _lineStarts(RenderHomericParagraph render) {
 }
 
 void main() {
+  testWidgets('Left and Right cross a folded marker in reading order',
+      (tester) async {
+    // A raised footnote is shorter than the text either side of it.
+    // Its hidden source occupies offsets [1, 5). "def" wraps at 9.
+    final source = sourceOf(
+      'a^[n] bc def',
+      decorations: [
+        Decoration.replace('b', 1, 5, replacementLength: 0),
+        Decoration.widget('b', 1, spec: const _Mark()),
+      ],
+    );
+    await tester.pumpWidget(harness(
+      HomericParagraph(
+        source: source,
+        slotBuilder: (_) => _chip(const Key('mark')),
+      ),
+      width: 87,
+    ));
+    final render = renderOf(tester);
+    expect(render.layoutParagraph.numberOfLines, 2);
+    final g = ParagraphGeometry(render);
+    final marker =
+        g.rectsForRange(DocRange(const DocOffset(1), const DocOffset(5))).value;
+    expect(marker, hasLength(1));
+    expect(marker.single.left, g.caretRect(const DocOffset(1)).value.left);
+    expect(marker.single.right, g.caretRect(const DocOffset(5)).value.left);
+    expect(marker.single.toRect().height, greaterThanOrEqualTo(6),
+        reason: 'the mark itself must show when it is selected');
+    final across =
+        g.rectsForRange(DocRange(const DocOffset(0), const DocOffset(6))).value;
+    expect(across.map((box) => box.toRect().height),
+        everyElement(greaterThanOrEqualTo(6)));
+    var pos = 9;
+    var affinity = HomericCaretAffinity.downstream;
+    void move(CaretMovementDirection direction, int expected) {
+      final step = g
+          .moveCaret(DocOffset(pos), affinity: affinity, direction: direction)
+          .value;
+      expect(step.position.value, expected, reason: '$direction from $pos');
+      pos = expected;
+      affinity = step.affinity;
+      expect(
+          step.caretRect,
+          g
+              .caretRect(step.position,
+                  assoc: affinity == HomericCaretAffinity.upstream ? -1 : 1)
+              .value);
+    }
+
+    // The space at the wrap has one visible step of its own.
+    for (final offset in [8, 7, 6, 5, 1, 0]) {
+      move(CaretMovementDirection.left, offset);
+    }
+    for (final offset in [1, 5, 6, 7, 8, 9, 10]) {
+      move(CaretMovementDirection.right, offset);
+    }
+    expect(
+        g
+            .moveCaret(const DocOffset(5),
+                direction: CaretMovementDirection.down)
+            .value
+            .position
+            .value,
+        greaterThanOrEqualTo(9));
+  });
+
   // "ab cd" + mark + "." : 5 glyphs (70) + 6 + 14. At 80 wide the word and
   // its mark fit but the period doesn't.
   Future<RenderHomericParagraph> pump(

@@ -249,6 +249,22 @@ void main() {
       expect(controller.selection!.anchor, document.positionAt(1, 0));
     });
 
+    test('visual Left crosses the entire folded marker while Home stays', () {
+      final document = Document([
+        _block('words', id: 'l0'),
+        _block('  - two', id: 'l1'),
+      ]);
+      for (final affinity in HomericCaretAffinity.values) {
+        final target = HomericListNesting.keptCaret(document, 1, 0,
+            from: 4, affinity: affinity);
+        expect(
+            target,
+            affinity == HomericCaretAffinity.upstream
+                ? document.positionAt(0, 5)
+                : document.positionAt(1, 4));
+      }
+    });
+
     test('the first ← after installing already moves on', () async {
       final document = Document([
         _block('words', id: 'l0'),

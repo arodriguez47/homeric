@@ -429,7 +429,7 @@ void main() {
   });
 
   group('rects for range: gapless selection across a wrap', () {
-    testWidgets('adjacent line rects touch with includeLineSpacingMiddle',
+    testWidgets('adjacent line rects touch in a wrapped selection',
         (tester) async {
       final source = sourceOf('aaaa bbbb');
       await tester

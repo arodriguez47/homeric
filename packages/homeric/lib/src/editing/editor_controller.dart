@@ -596,6 +596,7 @@ class HomericEditorController extends ChangeNotifier {
     HomericTextRange? composing,
     double? preferredX,
     bool readOnly = false,
+    this.navigateVisibleText = false,
     this.mutationPolicy,
     this.maxUndoDepth = 100,
     this.onBeforeCanonicalMutation,
@@ -681,6 +682,16 @@ class HomericEditorController extends ChangeNotifier {
 
   /// Current directional global selection, or `null` when inactive.
   HomericSelection? get selection => _selection;
+
+  /// Walk the rendered words without exposing the hidden source of a mark.
+  /// Hosts that reveal delimiters under the caret can use [navigationOrigin]
+  /// to keep an already open mark editable during movement.
+  final bool navigateVisibleText;
+
+  /// The selection at the start of the current run of navigation commands.
+  /// A pointer placement, an edit, or a direct selection ends that run.
+  HomericSelection? get navigationOrigin => _navigationOrigin;
+  HomericSelection? _navigationOrigin;
 
   /// Current global composing range, or `null` outside composition.
   HomericTextRange? get composing => _composing;
@@ -869,15 +880,24 @@ class HomericEditorController extends ChangeNotifier {
     HomericSelection? value, {
     double? preferredX,
     bool resetPreferredX = false,
+    bool navigation = false,
   }) {
     if (_mutationUnavailable) return false;
     final nextPreferredX = resetPreferredX ? null : preferredX ?? _preferredX;
+    // Direct placement can change mark visibility at the same offset.
+    // A blocked arrow leaves the current navigation run alone.
+    final endsNavigation = !navigation && _navigationOrigin != null;
     if (_compositionStart != null ||
         _composing != null ||
         !_isValidSelection(_document, value) ||
-        (value == _selection && nextPreferredX == _preferredX)) {
+        (value == _selection &&
+            nextPreferredX == _preferredX &&
+            !endsNavigation)) {
       return false;
     }
+    _navigationOrigin = navigation && navigateVisibleText
+        ? _navigationOrigin ?? _selection
+        : null;
     _selection = value;
     _preferredX = nextPreferredX;
     _notifyTransition();
@@ -890,9 +910,11 @@ class HomericEditorController extends ChangeNotifier {
       return false;
     }
     final compositionChanged = _finishComposition(notify: false);
+    final wasNavigating = _navigationOrigin != null;
+    _navigationOrigin = null;
     if (value == _selection) {
-      if (compositionChanged) _notifyTransition();
-      return compositionChanged;
+      if (compositionChanged || wasNavigating) _notifyTransition();
+      return compositionChanged || wasNavigating;
     }
     _selection = value;
     _preferredX = null;
@@ -1547,6 +1569,8 @@ class HomericEditorController extends ChangeNotifier {
         nextComposing != _composing;
     if (!changed) return false;
 
+    // An input client can place the caret without changing the document.
+    _navigationOrigin = null;
     if (tx.docChanged) {
       _document = result.doc;
       _decorations = _decorations.map(result.mapping, result.changes);
@@ -2038,6 +2062,8 @@ class HomericEditorController extends ChangeNotifier {
       );
 
   void _restore(_EditorSnapshot snapshot) {
+    // Decoration-only history restores a selection on the same document.
+    _navigationOrigin = null;
     _document = snapshot.document;
     _decorations = snapshot.decorations;
     _selection = snapshot.selection;
@@ -2220,6 +2246,7 @@ class HomericEditorController extends ChangeNotifier {
     _notifyingTransition = true;
     try {
       _stateRevision++;
+      if (documentChanged || _composing != null) _navigationOrigin = null;
       if (documentChanged) _documentRevision++;
       if (contentChanged) _contentRevision++;
       if (documentChanged &&

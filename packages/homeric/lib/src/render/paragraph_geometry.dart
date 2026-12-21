@@ -64,6 +64,7 @@ library;
 
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/rendering.dart'
     show Offset, Rect, TextAlign, TextDirection, TextScaler, TextStyle;
 import 'package:meta/meta.dart' show internal;
@@ -285,6 +286,7 @@ final class CaretMovementResult {
     required this.affinity,
     required this.caretRect,
     required this.preferredX,
+    this.atVerticalBoundary = false,
   });
 
   /// The resulting block-local document position.
@@ -298,6 +300,9 @@ final class CaretMovementResult {
 
   /// The retained vertical target x, or null after horizontal movement.
   final double? preferredX;
+
+  /// Up or Down ran out of visual lines in this block.
+  final bool atVerticalBoundary;
 }
 
 /// The document-coordinate geometry service over one [RenderHomericParagraph]
@@ -513,8 +518,32 @@ class ParagraphGeometry {
   /// docLength]`.
   GeometryResult<Rect> caretRect(DocOffset doc, {int assoc = 1}) {
     _checkOffset(doc);
-    final viewOffset = _viewMap.docToView(doc.value, assoc: assoc);
+    final viewOffset = _caretViewOffset(doc.value, assoc);
     return _stamp(_caretRectForView(viewOffset, assoc));
+  }
+
+  // A widget inserted at a single document offset has two visual edges.
+  // If a fold ends at that offset the view map alone cannot express both.
+  // A widget *replacing* a range (e.g. a footnote) already has distinct
+  // document endpoints. Inventing a second stop at its start would send
+  // the next keystroke back to the wrong side of the marker.
+  late final Map<int, (int, int)> _insertions = () {
+    final edges = <int, (int, int)>{};
+    for (final slot in _render.source.slots) {
+      final doc = slot.decoration.start;
+      edges[doc] = (edges[doc]?.$1 ?? slot.viewStart, slot.viewEnd);
+    }
+    edges.removeWhere(
+        (doc, pair) => _viewMap.viewToDoc(pair.$2, assoc: -1) != doc);
+    return edges;
+  }();
+
+  int _caretViewOffset(int doc, int assoc) {
+    if (_render.source.slots.isNotEmpty) {
+      final edges = _insertions[doc];
+      if (edges != null) return assoc < 0 ? edges.$1 : edges.$2;
+    }
+    return _viewMap.docToView(doc, assoc: assoc);
   }
 
   Rect _caretRectForView(int viewOffset, int assoc) {
@@ -534,6 +563,20 @@ class ParagraphGeometry {
   Rect _emptyBlockCaretRect() {
     final x = _startEdgeX();
     return Rect.fromLTRB(x, 0, x, _render.preferredLineHeight);
+  }
+
+  /// A selected blank paragraph stands for one break. Give it one space
+  /// of the current type at the caret, including in an aligned paragraph.
+  @internal
+  GeometryResult<Rect> get emptySelectionRect {
+    _checkNotStale();
+    final caret = _emptyBlockCaretRect();
+    final width = (_render.preferredLineStrut?.toRect().width ?? 0)
+        .clamp(0.0, _render.size.width);
+    final rtl = _render.source.spec.direction == ParagraphDirection.rtl;
+    final x = (rtl ? caret.left - width : caret.left)
+        .clamp(0.0, _render.size.width - width);
+    return _stamp(Rect.fromLTWH(x, 0, width, caret.height));
   }
 
   /// The x-coordinate of the paragraph's start edge — where a caret in an
@@ -587,11 +630,11 @@ class ParagraphGeometry {
         emptyStrut: _render.preferredLineStrut,
       );
     }
-    final view = _viewMap.docToView(doc.value, assoc: assoc);
+    final view = _caretViewOffset(doc.value, assoc);
     // Placement may have advanced past a combining mark or an empty
     // placeholder. Use the exact glyph it found, including at a wrap.
     final index = _caretMetrics(view, assoc).glyphStart;
-    final line = _paragraph.getLineNumberAt(index);
+    final line = _lineAt(index);
     final metrics = line == null ? null : _paragraph.getLineMetricsAt(line);
 
     // Segments cover view text contiguously. Do not walk a whole block's
@@ -717,22 +760,34 @@ class ParagraphGeometry {
   /// (e.g. a bidi selection where two adjacent boxes read in opposite
   /// directions).
   ///
-  /// [heightStyle]/[widthStyle] default to `includeLineSpacingMiddle` /
-  /// `max` — AppFlowy's own default, and the shape that yields gapless
-  /// selection rects across a wrapped line. Decorations want
+  /// By default a selection includes exactly the selected advances, even
+  /// spaces, without filling a short line out to the widest one. A single
+  /// line follows the type. A selection across a wrap fills the line heights
+  /// so adjacent bands meet. Decorations that omit edge spaces use
   /// [inkRectsForRange] instead.
   ///
   /// Throws [DocOffsetOutOfRangeError] if either end of [range] is outside
   /// `[0, docLength]`.
   GeometryResult<List<ui.TextBox>> rectsForRange(
     DocRange range, {
-    ui.BoxHeightStyle heightStyle = ui.BoxHeightStyle.includeLineSpacingMiddle,
-    ui.BoxWidthStyle widthStyle = ui.BoxWidthStyle.max,
+    ui.BoxHeightStyle? heightStyle,
+    ui.BoxWidthStyle widthStyle = ui.BoxWidthStyle.tight,
   }) {
     _checkRange(range);
     final (viewStart, viewEnd) = _viewRangeOf(range);
     if (viewEnd <= viewStart) {
       return _stamp(const <ui.TextBox>[]);
+    }
+    if (heightStyle == null) {
+      final wraps = _lineAt(viewStart) != _lineAt(viewEnd - 1);
+      // A glued mark paints its child over a space of near-zero height.
+      // Its advance is real, but its own tight box is effectively invisible.
+      final hasMark = _render.source.slots.any((slot) =>
+          slot.viewStart >= viewStart &&
+          slot.viewStart < viewEnd &&
+          slot.spec is HomericGluedSlot);
+      heightStyle =
+          wraps || hasMark ? ui.BoxHeightStyle.max : ui.BoxHeightStyle.tight;
     }
     return _stamp(_paragraph.getBoxesForRange(viewStart, viewEnd,
         boxHeightStyle: heightStyle, boxWidthStyle: widthStyle));
@@ -782,12 +837,12 @@ class ParagraphGeometry {
     while (start < viewEnd) {
       // Line numbers never decrease along the text, so the line's end is
       // found by binary search rather than one lookup per code unit.
-      final line = _paragraph.getLineNumberAt(start);
+      final line = _lineAt(start);
       var low = start + 1;
       var high = viewEnd;
       while (low < high) {
         final mid = (low + high) >> 1;
-        if (_paragraph.getLineNumberAt(mid) == line) {
+        if (_lineAt(mid) == line) {
           low = mid + 1;
         } else {
           high = mid;
@@ -883,8 +938,8 @@ class ParagraphGeometry {
 
   /// Moves the caret at [position] to an adjacent visual stop.
   ///
-  /// Horizontal movement follows laid-out grapheme edges, including distinct
-  /// sides of bidi boundaries, soft wraps, folds, and inline slots. Vertical
+  /// Horizontal movement follows laid-out grapheme edges, crossing each soft
+  /// wrap once and retaining both sides of bidi boundaries, folds and slots. Vertical
   /// movement chooses the closest stop on the adjacent visual line to
   /// [preferredX], or to the current caret x when no preferred x is supplied.
   /// Movement clamps at paragraph edges.
@@ -898,12 +953,13 @@ class ParagraphGeometry {
     HomericCaretAffinity affinity = HomericCaretAffinity.downstream,
     required CaretMovementDirection direction,
     double? preferredX,
+    bool skipHidden = false,
   }) {
     _checkOffset(position);
     final current = _stopFor(position, affinity);
     final target = switch (direction) {
-      CaretMovementDirection.left => _horizontalStop(current, -1),
-      CaretMovementDirection.right => _horizontalStop(current, 1),
+      CaretMovementDirection.left => _horizontalStop(current, -1, skipHidden),
+      CaretMovementDirection.right => _horizontalStop(current, 1, skipHidden),
       CaretMovementDirection.up =>
         _verticalStop(current, -1, preferredX ?? current.rect.left),
       CaretMovementDirection.down =>
@@ -920,14 +976,43 @@ class ParagraphGeometry {
       affinity: target.affinity,
       caretRect: target.rect,
       preferredX: retainedX,
+      atVerticalBoundary: retainedX != null && target.line == current.line,
     ));
   }
 
-  _VisualCaretStop _horizontalStop(_VisualCaretStop current, int delta) {
+  _VisualCaretStop _horizontalStop(
+      _VisualCaretStop current, int delta, bool skipHidden) {
     final stops = _visualCaretStops;
     final index = stops.indexOf(current);
-    final target = (index + delta).clamp(0, stops.length - 1);
-    return stops[target];
+    // A soft wrap gives the same insertion point two visual homes. Keep
+    // both for clicks and vertical movement, but cross it in one keypress.
+    bool wrapsAt(int i) {
+      if (i < 0 || i + 1 >= stops.length) return false;
+      final end = stops[i];
+      final start = stops[i + 1];
+      return end.line != start.line &&
+          end.position == start.position &&
+          _caretViewOffset(end.position.value, -1) ==
+              _caretViewOffset(start.position.value, 1);
+    }
+
+    // A click or End may have left us on the upstream side already.
+    final from = delta > 0 && wrapsAt(index) ? index + 1 : index;
+    var target = from + delta;
+    if (skipHidden) {
+      // Two source positions can meet at the same view offset. Crossing
+      // invisible delimiters alone must not consume a keystroke.
+      int view(_VisualCaretStop stop) =>
+          _caretViewOffset(stop.position.value, _assocFor(stop.affinity));
+      final here = view(current);
+      while (target > 0 &&
+          target < stops.length - 1 &&
+          view(stops[target]) == here) {
+        target += delta;
+      }
+    }
+    if (wrapsAt(target)) target += delta;
+    return stops[target.clamp(0, stops.length - 1)];
   }
 
   _VisualCaretStop _verticalStop(
@@ -945,17 +1030,18 @@ class ParagraphGeometry {
 
   _VisualCaretStop _stopFor(DocOffset position, HomericCaretAffinity affinity) {
     final assoc = _assocFor(affinity);
+    _VisualCaretStop? samePosition;
     for (final stop in _visualCaretStops) {
-      if (stop.position == position && stop.affinity == affinity) return stop;
+      if (stop.position != position) continue;
+      if (stop.affinity == affinity) return stop;
+      samePosition = stop;
     }
-    final view = _viewMap.docToView(position.value, assoc: assoc);
+    if (samePosition != null) return samePosition;
+    final view = _caretViewOffset(position.value, assoc);
     final rect = _caretRectForView(view, assoc);
     final stopsAtRect = _visualCaretStops
         .where((stop) => stop.rect == rect)
         .toList(growable: false);
-    for (final stop in stopsAtRect) {
-      if (stop.position == position) return stop;
-    }
     if (stopsAtRect.isNotEmpty) {
       // A position inside folded content has no visual identity of its own.
       // Normalize to the visible document edge selected by affinity.
@@ -978,7 +1064,7 @@ class ParagraphGeometry {
   late final List<List<_VisualCaretStop>> _visualCaretLines = () {
     final lines = <List<_VisualCaretStop>>[];
     for (final stop in _visualCaretStops) {
-      if (lines.isEmpty || lines.last.first.rect.top != stop.rect.top) {
+      if (lines.isEmpty || lines.last.first.line != stop.line) {
         lines.add([stop]);
       } else {
         lines.last.add(stop);
@@ -993,6 +1079,7 @@ class ParagraphGeometry {
         _VisualCaretStop(
           position: DocOffset.zero,
           affinity: HomericCaretAffinity.downstream,
+          line: 0,
           rect: _emptyBlockCaretRect(),
         ),
       ];
@@ -1020,57 +1107,47 @@ class ParagraphGeometry {
       offset = range.end > offset ? range.end : offset + 1;
     }
 
+    // Superscripts, inline widgets and fallback faces can have different
+    // vertical bounds on one line. Use the line of the glyph that placed
+    // the caret, including the correct side of a wrap.
+    _VisualCaretStop stopAt(int doc, int view, int assoc) {
+      final metrics = _caretMetrics(view, assoc);
+      return _VisualCaretStop(
+        position: DocOffset(doc),
+        affinity: _affinityFor(assoc),
+        line: _lineAt(metrics.glyphStart, caret: metrics) ?? 0,
+        rect: Rect.fromLTRB(metrics.x, metrics.top, metrics.x, metrics.bottom),
+      );
+    }
+
     final stops = <_VisualCaretStop>[];
-    final stopIndexByVisualKey = <(int, Rect), int>{};
     for (final view in boundaries.toList()..sort()) {
       for (final assoc in const [-1, 1]) {
         final doc = _viewMap.viewToDoc(view, assoc: assoc);
         if (doc < 0 || doc > docLength) continue;
+        if (_insertions.containsKey(doc)) continue;
         if (_viewMap.docToView(doc, assoc: assoc) != view) continue;
-        final candidate = _VisualCaretStop(
-          position: DocOffset(doc),
-          affinity: _affinityFor(assoc),
-          rect: _caretRectForView(view, assoc),
-        );
-        final key = (candidate.position.value, candidate.rect);
-        final duplicate = stopIndexByVisualKey[key];
-        if (duplicate == null) {
-          stopIndexByVisualKey[key] = stops.length;
-          stops.add(candidate);
-        } else if (candidate.affinity == HomericCaretAffinity.downstream) {
-          // At an unambiguous stop either affinity paints identically.
-          // Prefer downstream, Flutter's conventional collapsed-caret value.
-          stops[duplicate] = candidate;
+        final candidate = stopAt(doc, view, assoc);
+        // Neighboring runs can disagree by a fraction of a pixel at their
+        // shared edge. Prefer the text side next to a widget, otherwise
+        // downstream. Keep distinct x positions at a bidi boundary.
+        if (stops.isNotEmpty && stops.last.sharesEdge(candidate)) {
+          if (view == _viewText.length ||
+              _viewText.codeUnitAt(view) != 0xFFFC) {
+            stops.last = candidate;
+          }
+          continue;
         }
+        stops.add(candidate);
       }
     }
-    // A slot can share its canonical anchor with a folded span. The composed
-    // ViewMap then cannot represent all three visible edges on its one assoc
-    // bit, but ParagraphSource still has the authoritative measured slot
-    // position. Expose the aggregate before/after slot stops explicitly.
-    final slotAnchors =
-        _render.source.slots.map((slot) => slot.decoration.start).toSet();
-    stops.removeWhere((stop) => slotAnchors.contains(stop.position.value));
-    for (final doc in slotAnchors) {
-      final slots = _render.source.slots
-          .where((slot) => slot.decoration.start == doc)
-          .toList(growable: false);
-      final first = slots.first;
-      final last = slots.last;
-      stops.add(_VisualCaretStop(
-        position: DocOffset(doc),
-        affinity: HomericCaretAffinity.upstream,
-        rect: _caretRectForView(first.viewStart, -1),
-      ));
-      stops.add(_VisualCaretStop(
-        position: DocOffset(doc),
-        affinity: HomericCaretAffinity.downstream,
-        rect: _caretRectForView(last.viewEnd, 1),
-      ));
-    }
+    _insertions.forEach((doc, edges) {
+      stops.add(stopAt(doc, edges.$1, -1));
+      stops.add(stopAt(doc, edges.$2, 1));
+    });
     stops.sort((a, b) {
-      final byTop = a.rect.top.compareTo(b.rect.top);
-      if (byTop != 0) return byTop;
+      final byLine = a.line.compareTo(b.line);
+      if (byLine != 0) return byLine;
       final byX = a.rect.left.compareTo(b.rect.left);
       if (byX != 0) return byX;
       final byDoc = a.position.value.compareTo(b.position.value);
@@ -1196,15 +1273,48 @@ class ParagraphGeometry {
     return previous < offset ? previous : offset - 1;
   }
 
+  // CanvasKit can report line numbers in byte offsets after a multibyte
+  // character. A narrow no-break space under a marker is enough to put
+  // the first two letters of the next line on the previous one. Use the
+  // shaped glyph's middle against the line bands on web. A superscript's
+  // own top edge cannot identify its line.
+  late final _webLines = _paragraph.computeLineMetrics();
+
+  int? _lineAt(int index, {_CaretMetrics? caret}) {
+    if (!kIsWeb) return _paragraph.getLineNumberAt(index);
+    final lines = _webLines;
+    if (lines.isEmpty) return null;
+    if (lines.length == 1) return 0;
+    final y = caret == null
+        ? _paragraph
+            .getGlyphInfoAt(index)
+            ?.graphemeClusterLayoutBounds
+            .center
+            .dy
+        : (caret.top + caret.bottom) / 2;
+    if (y == null) return _paragraph.getLineNumberAt(index);
+    var low = 0;
+    var high = lines.length - 1;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      final line = lines[mid];
+      if (y < line.baseline + line.descent) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    return low;
+  }
+
   ui.TextRange _lineContainingCodeUnit(int offset) {
-    final lineNumber = _paragraph.getLineNumberAt(offset)!;
+    final lineNumber = _lineAt(offset)!;
     var start = offset;
-    while (start > 0 && _paragraph.getLineNumberAt(start - 1) == lineNumber) {
+    while (start > 0 && _lineAt(start - 1) == lineNumber) {
       start--;
     }
     var end = offset + 1;
-    while (end < _viewText.length &&
-        _paragraph.getLineNumberAt(end) == lineNumber) {
+    while (end < _viewText.length && _lineAt(end) == lineNumber) {
       end++;
     }
     return ui.TextRange(start: start, end: end);
@@ -1256,10 +1366,10 @@ class ParagraphGeometry {
   /// resolves both affinities to the same line).
   GeometryResult<DocRange> lineBoundaryAt(DocOffset doc, {int assoc = 1}) {
     _checkOffset(doc);
-    final view = _viewMap.docToView(doc.value, assoc: assoc);
+    final view = _caretViewOffset(doc.value, assoc);
     final atSoftWrap = view > 0 &&
         view < _viewText.length &&
-        _caretMetrics(view, -1).top != _caretMetrics(view, 1).top;
+        _lineAt(view - 1) != _lineAt(view);
     final range = atSoftWrap
         ? _lineContainingCodeUnit(assoc < 0 ? view - 1 : view)
         : _validOr(
@@ -1282,8 +1392,7 @@ class ParagraphGeometry {
     _checkOffset(doc);
     if (_viewText.isEmpty) return _stamp<double?>(null);
     final view = _viewMap.docToView(doc.value, assoc: 1);
-    final line = _paragraph
-        .getLineNumberAt(view < _viewText.length ? view : _viewText.length - 1);
+    final line = _lineAt(view < _viewText.length ? view : _viewText.length - 1);
     final metrics = line == null ? null : _paragraph.getLineMetricsAt(line);
     return _stamp<double?>(metrics?.baseline);
   }
@@ -1314,10 +1423,17 @@ final class _VisualCaretStop {
   const _VisualCaretStop({
     required this.position,
     required this.affinity,
+    required this.line,
     required this.rect,
   });
 
   final DocOffset position;
   final HomericCaretAffinity affinity;
+  final int line;
   final Rect rect;
+
+  bool sharesEdge(_VisualCaretStop other) =>
+      position == other.position &&
+      line == other.line &&
+      (rect.left - other.rect.left).abs() < 0.001;
 }

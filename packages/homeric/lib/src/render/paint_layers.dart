@@ -60,9 +60,9 @@ enum PaintLayerFit {
   /// each line, never at the column edge. The default.
   ink,
 
-  /// The selection shape ([ParagraphGeometry.rectsForRange]): each wrapped
-  /// line runs on to the widest line's edge, so a selection reads as one
-  /// gapless block.
+  /// The selection shape ([ParagraphGeometry.rectsForRange]): include
+  /// selected whitespace and join adjacent lines vertically, without
+  /// extending the last word to an unrelated line's edge.
   line,
 
   /// Like [ink], but one rect per visual line: the fragments a line breaks

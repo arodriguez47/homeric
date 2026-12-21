@@ -12,6 +12,8 @@
 ///   source) goes with its partner: `==words==` becomes `words`, and an
 ///   annotation `{{words|note}}` becomes `words`. One undo brings it back.
 /// - Deleting a mark's last letter takes the emptied mark with it.
+/// - A folded footnote can hold a whole paragraph. The first key selects
+///   the marker. A second key deletes the selection as usual.
 library;
 
 import 'package:characters/characters.dart';
@@ -139,6 +141,28 @@ List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
     }
   }
   return pairs;
+}
+
+/// Only the pairs actually folded in live preview at [caret]. Use the
+/// syntax's own visibility decisions, including the different closing
+/// edges of a highlight and a comment, and any enclosing literal source.
+List<HomericMarkPair> homericFoldedMarkPairs(
+  HomericSyntax syntax,
+  Block block, {
+  int? caret,
+}) {
+  final pairs = homericMarkPairs(syntax, block);
+  if (pairs.isEmpty) return pairs;
+  final folded = {
+    for (final d in syntax.decorationsFor(block, caret: caret))
+      if (isMarkdownMarkHideDecoration(d)) (d.start, d.end),
+  };
+  return [
+    for (final pair in pairs)
+      if (folded.contains((pair.openStart, pair.openEnd)) &&
+          folded.contains((pair.closeStart, pair.closeEnd)))
+        pair,
+  ];
 }
 
 /// What a one-character Backspace or Delete at [caret] in [block] should
@@ -329,6 +353,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   const HomericMarkDeletes({
     required this.syntax,
     this.revealCaret,
+    this.noteMarkers,
     this.isActive,
   });
 
@@ -344,6 +369,10 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   /// selection while a mark stays drawn.
   final int? Function(String blockId)? revealCaret;
 
+  /// Whether annotations have inline markers, as in
+  /// [HomericSyntax.decorationsFor]. Defaults to true.
+  final ValueGetter<bool>? noteMarkers;
+
   @override
   String get id => 'markDeletes';
 
@@ -354,18 +383,228 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   /// Interceptor that applies [prepare]'s command; a key with nothing left
   /// to take (only folded marks before the caret) does nothing.
   HomericCommandInterception intercept(HomericEditorCommand command) {
+    if (command.kind == HomericCommandKind.preInsert ||
+        command.kind == HomericCommandKind.preDelete) {
+      final result = _replaceAcrossMarks(command);
+      if (result != null) return result;
+    }
     final prepared = prepare(command);
     if (prepared == null) return HomericCommandInterception.ignored;
     if (identical(prepared, _nothing)) {
       return HomericCommandInterception.rejected(#markDeletesNothing);
+    }
+    if (prepared.stageCount == 0) {
+      return command.controller.setSelection(prepared.selection)
+          ? HomericCommandInterception.handled
+          : HomericCommandInterception.rejected(#markSelectionUnavailable);
     }
     return command.controller.applyPreparedCommand(prepared)
         ? HomericCommandInterception.handled
         : HomericCommandInterception.ignored;
   }
 
+  // A word or line shortcut may reach across a folded note in one step.
+  // Show what the next delete would take before losing the draft.
+  bool _containsMarker(Block block, CanonicalTextEdit edit, int? caret) {
+    if (!syntax.footnotes && !syntax.annotations) return false;
+    return syntax
+        .decorationsFor(block,
+            caret: caret, noteMarkers: noteMarkers?.call() ?? true)
+        .any(
+          (d) =>
+              (d.spec is HomericFootnoteSpec ||
+                  d.spec is HomericAnnotationNoteSpec) &&
+              d.start >= edit.start &&
+              d.start < edit.end,
+        );
+  }
+
+  // A range crossing one folded edge should leave the unselected words
+  // marked. Keep the closing delimiter on the left of the replacement and
+  // the opening delimiter on the right. Apply one edit so undo, attributes
+  // and the platform text input session see the same change.
+  HomericCommandInterception? _replaceAcrossMarks(
+      HomericEditorCommand command) {
+    final controller = command.controller;
+    final selection = command.selection;
+    final edits = command.edits;
+    if (!controller.navigateVisibleText ||
+        selection == null ||
+        edits == null ||
+        edits.length != 1 ||
+        command.replacementComposing != null ||
+        controller.composing != null ||
+        isActive?.call() == false) {
+      return null;
+    }
+    final edit = edits.single;
+    if (selection.isCollapsed &&
+        (edit.text.isNotEmpty || edit.end - edit.start <= 1)) {
+      return null;
+    }
+    final start = controller.document.resolve(selection.start);
+    final end = controller.document.resolve(selection.end);
+    if (start is! InlinePosition ||
+        end is! InlinePosition ||
+        start.blockIndex != end.blockIndex ||
+        start.block.type == 'code' ||
+        start.block.id != command.blockId) {
+      return null;
+    }
+
+    final block = start.block;
+    final caret = revealCaret == null
+        ? (selection.isCollapsed ? start.offset : null)
+        : revealCaret!(block.id);
+    if (selection.isCollapsed) {
+      if (start.offset != edit.start && start.offset != edit.end) return null;
+      if (_containsMarker(block, edit, caret)) {
+        final other = start.offset == edit.start ? edit.end : edit.start;
+        return controller.setSelection(
+                HomericSelection(
+                  anchor: selection.head,
+                  head: controller.document.positionAt(start.blockIndex, other),
+                ),
+                navigation: true)
+            ? HomericCommandInterception.handled
+            : HomericCommandInterception.rejected(#markSelectionUnavailable);
+      }
+    } else if (edit.start != start.offset || edit.end != end.offset) {
+      return null;
+    }
+
+    final text = block.text;
+    var from = edit.start;
+    var to = edit.end;
+    var inserted = edit.text;
+    var before = '';
+    var after = '';
+    // Keep exposed spaces separate until all enclosing marks are restored.
+    // A space between ++ and ** would reveal the outer comment delimiters.
+    var leftSpaces = '';
+    var rightSpaces = '';
+    if (syntax.comments && text.startsWith('%%', from)) {
+      for (final line in HomericMarkScan(text).commentLines) {
+        if (line.start == from && to >= line.bodyStart && to < line.end) {
+          from = line.bodyStart;
+          break;
+        }
+      }
+    }
+
+    // Work inside out. Closing an empty inner mark may also empty its
+    // parent, as when all the words in a bold annotation are deleted.
+    final pairs = homericFoldedMarkPairs(syntax, block, caret: caret)
+      ..sort((a, b) =>
+          (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
+    for (final pair in pairs) {
+      if (to <= pair.openStart || from >= pair.closeEnd) continue;
+      // An aside or strike cannot start or end with whitespace. Keep
+      // pasted words inside the mark and put their outer spaces outside.
+      if (inserted.isNotEmpty &&
+          from >= pair.openEnd &&
+          to <= pair.closeStart &&
+          (from == pair.openEnd || to == pair.closeStart) &&
+          (text.startsWith('++', pair.openStart) ||
+              text.startsWith('~~', pair.openStart))) {
+        if (inserted.trim().isNotEmpty) {
+          if (from == pair.openEnd) {
+            final n = inserted.length - inserted.trimLeft().length;
+            if (n > 0) {
+              from = pair.openStart;
+              inserted = inserted.replaceRange(
+                  n, n, text.substring(from, pair.openEnd));
+            }
+          }
+          if (to == pair.closeStart) {
+            final n = inserted.trimRight().length;
+            if (n < inserted.length) {
+              to = pair.closeEnd;
+              inserted = inserted.replaceRange(
+                  n, n, text.substring(pair.closeStart, to));
+            }
+          }
+          continue;
+        }
+        // A replacement made entirely of spaces has the same exposed
+        // edges as deleting the words. Reopen any remaining text below.
+        if (from == pair.openEnd) from = pair.openStart;
+        if (to == pair.closeStart) to = pair.closeEnd;
+      }
+      if (from <= pair.openEnd && to >= pair.closeStart) {
+        if (from == pair.openEnd &&
+            to == pair.closeStart &&
+            edit.text.isNotEmpty) {
+          continue;
+        }
+        if (from > pair.openStart) from = pair.openStart;
+        if (to < pair.closeEnd) to = pair.closeEnd;
+        continue;
+      }
+      // Move exposed spaces outside the pair. A comment or strike
+      // in particular would stop parsing with a space at either end.
+      if (from <= pair.openEnd && to >= pair.openEnd) {
+        final tail = text.substring(to, pair.closeStart);
+        final spaces = tail.length - tail.trimLeft().length;
+        if (from > pair.openStart &&
+            (from != pair.openEnd ||
+                (spaces == 0 && rightSpaces.isEmpty) ||
+                edit.text.isNotEmpty)) {
+          continue;
+        }
+        if (from == pair.openEnd) from = pair.openStart;
+        rightSpaces += tail.substring(0, spaces);
+        after = text.substring(pair.openStart, pair.openEnd) + after;
+        to += spaces;
+      } else if (to >= pair.closeStart && from <= pair.closeStart) {
+        // Space before an unselected note belongs on its original side
+        // of the marker. Moving it would move the marker too.
+        if (to == pair.closeStart && pair.noteStart != null) continue;
+        final head = text.substring(pair.openEnd, from);
+        final spaces = head.substring(head.trimRight().length);
+        if (to < pair.closeEnd &&
+            (to != pair.closeStart ||
+                (spaces.isEmpty && leftSpaces.isEmpty) ||
+                edit.text.isNotEmpty)) {
+          continue;
+        }
+        // Clearing an inline note leaves its passage marked, like saving
+        // an empty draft. A note shown in a margin was never selected.
+        final clearNote = to >= pair.closeEnd &&
+            pair.noteStart != null &&
+            (noteMarkers?.call() ?? true);
+        if (to == pair.closeStart) to = pair.closeEnd;
+        before +=
+            clearNote ? '}}' : text.substring(pair.closeStart, pair.closeEnd);
+        leftSpaces = spaces + leftSpaces;
+        from -= spaces.length;
+      }
+    }
+    before += leftSpaces;
+    after = rightSpaces + after;
+    if (from == edit.start &&
+        to == edit.end &&
+        before.isEmpty &&
+        after.isEmpty) {
+      return null;
+    }
+    final changed = controller.applyBlockEditBatch(
+      blockId: block.id,
+      edits: [
+        CanonicalTextEdit(from, to, '$before$inserted$after',
+            attributes: edit.attributes)
+      ],
+      selection:
+          BlockTextSelection.collapsed(from + before.length + inserted.length),
+    );
+    return changed
+        ? HomericCommandInterception.handled
+        : HomericCommandInterception.rejected(#markEditUnavailable);
+  }
+
   /// The command one Backspace or Delete beside a mark becomes, or null
-  /// when it goes ahead as it would.
+  /// when it goes ahead as it would. A selection-only command has zero
+  /// stages and a non-null selection.
   HomericPreparedCommand? prepare(HomericEditorCommand command) {
     if (command.kind != HomericCommandKind.preDelete) return null;
     if (isActive?.call() == false) return null;
@@ -391,6 +630,55 @@ final class HomericMarkDeletes extends HomericWritingFeature {
     final block = head.block;
     if (block.type == 'code') return null;
     final edit = edits.single;
+    // Only a single deletion directed into the marker. Leave word deletes,
+    // the contents of an open note and literal brackets alone.
+    if (syntax.footnotes && edit.end == edit.start + 1) {
+      final text = block.text;
+      final forward = head.offset == edit.start;
+      if (forward
+          ? text.startsWith('^[', head.offset) ||
+              text.startsWith('[^', head.offset)
+          : head.offset == edit.end && text[edit.start] == ']') {
+        final scan = HomericMarkScan(text);
+        for (final m in [...scan.inlineFootnotes, ...scan.references]) {
+          if (head.offset != (forward ? m.start : m.end)) continue;
+          final opposite =
+              document.positionAt(head.blockIndex, forward ? m.end : m.start);
+          return HomericPreparedCommand(
+            stages: const [],
+            selection: HomericSelection(anchor: selection.head, head: opposite),
+          );
+        }
+      }
+    }
+    // A visible passage-note marker is its own stop. Protect the draft
+    // like a footnote, but leave typing in open source and notes beside
+    // the text alone.
+    if (controller.navigationOrigin != null &&
+        syntax.annotations &&
+        edit.end == edit.start + 1 &&
+        (noteMarkers?.call() ?? true) &&
+        (block.text[edit.start] == '|' || block.text[edit.start] == '}')) {
+      final forward = head.offset == edit.start;
+      final revealed =
+          revealCaret == null ? head.offset : revealCaret!(block.id);
+      for (final mark in HomericMarkScan(block.text).annotations) {
+        if ((mark.group(2)?.trim() ?? '').isEmpty ||
+            revealed != null &&
+                revealed >= mark.start &&
+                revealed <= mark.end) {
+          continue;
+        }
+        final edge = mark.start + 2 + mark.group(1)!.length;
+        if (head.offset != (forward ? edge : mark.end)) continue;
+        final opposite =
+            document.positionAt(head.blockIndex, forward ? mark.end : edge);
+        return HomericPreparedCommand(
+          stages: const [],
+          selection: HomericSelection(anchor: selection.head, head: opposite),
+        );
+      }
+    }
     final plan = homericMarkDelete(
       syntax,
       block,

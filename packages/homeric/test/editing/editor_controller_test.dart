@@ -23,6 +23,92 @@ void main() {
       expect(controller.preferredX, isNull);
     });
 
+    test('direct placement at the same offset ends navigation once', () {
+      final doc = _document(['abc']);
+      final start = HomericSelection.collapsed(doc.positionAt(0, 0));
+      final middle = HomericSelection.collapsed(doc.positionAt(0, 1));
+      final controller = HomericEditorController(
+        document: doc,
+        selection: start,
+        navigateVisibleText: true,
+      );
+      addTearDown(controller.dispose);
+      expect(controller.setSelection(start, navigation: true), isFalse);
+      expect(controller.navigationOrigin, isNull);
+      controller.setSelection(middle, navigation: true, preferredX: 20);
+      expect(controller.navigationOrigin, start);
+
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+      expect(controller.setSelection(middle, navigation: true), isFalse);
+      expect(controller.navigationOrigin, start);
+      expect(controller.setSelection(controller.selection), isTrue);
+      expect(controller.navigationOrigin, isNull);
+      expect(controller.preferredX, 20);
+      expect(controller.setSelection(middle), isFalse);
+      expect(notifications, 1);
+
+      controller.setSelection(start, navigation: true);
+      expect(controller.navigationOrigin, middle);
+    });
+
+    test('selection-only input ends navigation when it moves the caret', () {
+      final doc = _document(['abc']);
+      final start = HomericSelection.collapsed(doc.positionAt(0, 0));
+      final controller = HomericEditorController(
+        document: doc,
+        selection: start,
+        navigateVisibleText: true,
+      );
+      addTearDown(controller.dispose);
+      controller.setSelection(
+        HomericSelection.collapsed(doc.positionAt(0, 1)),
+        navigation: true,
+      );
+      expect(controller.navigationOrigin, start);
+      expect(
+        controller.applyBlockEditBatch(
+          blockId: 'a',
+          selection: const BlockTextSelection.collapsed(2),
+        ),
+        isTrue,
+      );
+      expect(controller.document, same(doc));
+      expect(controller.navigationOrigin, isNull);
+      expect(controller.selection!.head, doc.positionAt(0, 2));
+      expect(controller.canUndo, isFalse);
+    });
+
+    test('decoration-only undo and redo end navigation', () {
+      final doc = _document(['abc']);
+      final start = HomericSelection.collapsed(doc.positionAt(0, 0));
+      final middle = HomericSelection.collapsed(doc.positionAt(0, 1));
+      final controller = HomericEditorController(
+        document: doc,
+        selection: start,
+        navigateVisibleText: true,
+      );
+      addTearDown(controller.dispose);
+      controller.replaceDecorations(DecorationSet.of([
+        Decoration.inline('a', 0, 1),
+      ]));
+      controller.setSelection(middle, navigation: true);
+      expect(controller.navigationOrigin, start);
+      expect(controller.undo(), isTrue);
+      expect(controller.selection, start);
+      expect(controller.navigationOrigin, isNull);
+
+      controller.setSelection(
+        HomericSelection.collapsed(doc.positionAt(0, 2)),
+        navigation: true,
+      );
+      expect(controller.navigationOrigin, start);
+      expect(controller.redo(), isTrue);
+      expect(controller.selection, middle);
+      expect(controller.navigationOrigin, isNull);
+      expect(controller.document, same(doc));
+    });
+
     test('converts only positions in the requested block', () {
       final doc = _document(['one', 'two']);
       final controller = HomericEditorController(document: doc);

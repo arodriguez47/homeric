@@ -87,13 +87,17 @@ final class HomericListNesting extends HomericWritingFeature {
     int blockIndex,
     int offset, {
     int? from,
+    HomericCaretAffinity affinity = HomericCaretAffinity.downstream,
   }) {
     final block = document.blocks[blockIndex];
     final match = _listLine(block);
     if (match == null || offset >= match.prefixEnd) return null;
-    // ← from the start of the words: on to the end of the line above.
+    // A native character step can enter the final code unit of the marker.
+    // Visual Left crosses its entire fold and lands upstream at zero.
+    // Home and a tap at the start of the words face downstream instead.
     if (from == match.prefixEnd &&
-        offset == match.prefixEnd - 1 &&
+        (offset == match.prefixEnd - 1 ||
+            offset == 0 && affinity == HomericCaretAffinity.upstream) &&
         blockIndex > 0) {
       return document.positionAt(
         blockIndex - 1,
@@ -341,6 +345,7 @@ final class _CaretKeeper {
       document,
       caret.blockIndex,
       caret.offset,
+      affinity: selection.affinity,
       from: last != null && last.$1 == caret.block.id ? last.$2 : null,
     );
     if (kept == null) return;

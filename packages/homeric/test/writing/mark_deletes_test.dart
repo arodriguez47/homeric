@@ -13,11 +13,15 @@ void main() {
     String text,
     int caret, {
     int? Function(String blockId)? revealCaret,
+    bool visible = false,
+    bool Function()? noteMarkers,
+    bool Function()? active,
   }) {
     final document = Document([
       Block(id: 'b', type: 'paragraph', runs: [InlineRun(text)]),
     ]);
     final controller = HomericEditorController(
+      navigateVisibleText: visible,
       document: document,
       selection: HomericSelection.collapsed(document.positionAt(0, caret)),
     );
@@ -26,6 +30,8 @@ void main() {
       HomericMarkDeletes(
         syntax: syntax,
         revealCaret: revealCaret,
+        noteMarkers: noteMarkers,
+        isActive: active,
       ).installOn(controller),
     );
     return controller;
@@ -36,6 +42,223 @@ void main() {
 
   int caretOf(HomericEditorController controller) =>
       controller.selection!.head - controller.document.positionAt(0, 0);
+
+  group('visible text editing', () {
+    test('each visible subrange can be replaced or erased and undone', () {
+      for (final mark in [
+        '==ab cd==',
+        '++ab cd++',
+        '~~ab cd~~',
+        '{{ab cd|Remember}}',
+        '{{ab cd}}',
+        '**ab cd**',
+        '*ab cd*',
+        '`ab cd`',
+        'ab^[Remember]cd',
+        '[^x]ab[^y]',
+        '==ab== ++cd++',
+        '{{**ab** cd|Why}}',
+        '++ab **cd**++',
+        '++**ab cd**++',
+        '~~==ab cd==~~',
+        '**++ab cd++**',
+        '++==**ab cd**==++',
+        '~~**ab  cd**~~',
+        '++**ab cd** ef++',
+        '++ef **ab cd**++',
+        '{{++**ab cd**++|Why}}',
+        '{{ab ++cd++|Why}}',
+        '++ab++ ==cd==',
+        '%% ab cd',
+      ]) {
+        final text = mark.startsWith('%%') ? mark : 'Q $mark Z';
+        final editor = controllerFor(text, 0, visible: true);
+        DerivedViewText visible() {
+          final block = editor.document.blocks.single;
+          return deriveViewText(block, syntax.decorationsFor(block));
+        }
+
+        final base = editor.document.positionAt(0, 0);
+        final view = visible();
+        final words = view.viewText;
+        for (var a = 0; a < words.length; a++) {
+          for (var b = a + 1; b <= words.length; b++) {
+            for (final insert in ['X', '']) {
+              final reason = '$text [$a,$b) with "$insert"';
+              editor.setSelection(
+                  HomericSelection(
+                    anchor: base + view.viewMap.viewToDoc(a),
+                    head: base + view.viewMap.viewToDoc(b, assoc: -1),
+                  ),
+                  navigation: true);
+              expect(editor.replaceSelection(insert), isTrue, reason: reason);
+              var expected = words.replaceRange(a, b, insert);
+              // Removing the entire passage removes its note. Replacing
+              // just its words leaves the note attached to their successor.
+              if (mark.startsWith('{{') &&
+                  mark.contains('|') &&
+                  a <= 2 &&
+                  b == 7 &&
+                  (a < 2 || insert.isEmpty)) {
+                expected =
+                    expected.replaceFirst(objectReplacementCharacter, '');
+              }
+              expect(visible().viewText, expected, reason: reason);
+              expect(editor.undo(), isTrue, reason: reason);
+              expect(textOf(editor), text, reason: reason);
+            }
+          }
+        }
+      }
+    });
+
+    test('exposed spaces stay outside both ends of a nested aside', () {
+      const text = 'Q ++**ab cd**++ Z';
+      for (final (anchor, head, expected, caret) in [
+        (0, 8, ' ++**cd**++ Z', 0),
+        (6, 8, 'Q  ++**cd**++ Z', 2),
+        (17, 9, 'Q ++**ab**++ ', 13),
+        (11, 9, 'Q ++**ab**++  Z', 13),
+      ]) {
+        final editor = controllerFor(text, 0, visible: true);
+        final base = editor.document.positionAt(0, 0);
+        final range =
+            HomericSelection(anchor: base + anchor, head: base + head);
+        editor.setSelection(range, navigation: true);
+        expect(editor.deleteBackward(), isTrue);
+        expect(textOf(editor), expected);
+        expect(caretOf(editor), caret);
+        expect(editor.undo(), isTrue);
+        expect(textOf(editor), text);
+        expect(editor.selection, range);
+      }
+    });
+
+    test('pasted edge spaces do not expose comments or strikethrough', () {
+      for (final mark in ['++', '~~']) {
+        final text = 'Q ${mark}ab cd$mark Z';
+        for (final (from, to, insert, expected) in [
+          (4, 6, ' one', 'Q  ${mark}one cd$mark Z'),
+          (7, 9, 'two ', 'Q ${mark}ab two$mark  Z'),
+          (4, 9, ' one ', 'Q  ${mark}one$mark  Z'),
+          (4, 9, ' ', 'Q   Z'),
+          (4, 6, ' ', 'Q   ${mark}cd$mark Z'),
+          (7, 9, ' ', 'Q ${mark}ab$mark   Z'),
+        ]) {
+          final editor = controllerFor(text, 0, visible: true);
+          final base = editor.document.positionAt(0, 0);
+          final range = HomericSelection(anchor: base + from, head: base + to);
+          editor.setSelection(range, navigation: true);
+          expect(editor.replaceSelection(insert), isTrue);
+          expect(textOf(editor), expected);
+          expect(editor.undo(), isTrue);
+          expect(textOf(editor), text);
+          expect(editor.selection, range);
+        }
+      }
+    });
+
+    test('only the pairs folded at the start of navigation are skipped', () {
+      const text = 'A ==ink== ++sea++';
+      final block = Block(id: 'b', type: 'paragraph', runs: [InlineRun(text)]);
+      final pairs = homericMarkPairs(syntax, block);
+      expect(homericFoldedMarkPairs(syntax, block, caret: 9), pairs);
+      expect(homericFoldedMarkPairs(syntax, block, caret: 6), [pairs.last]);
+      expect(homericFoldedMarkPairs(syntax, block, caret: text.length),
+          [pairs.first]);
+    });
+
+    test('a partial replacement keeps both adjacent marks in one undo', () {
+      const text = 'A ==blue== ++sky++ here';
+      final editor = controllerFor(text, 0, visible: true);
+      final base = editor.document.positionAt(0, 0);
+      final range = HomericSelection(
+          anchor: base + text.indexOf('k'), head: base + text.indexOf('e'));
+      editor.setSelection(range, navigation: true);
+      expect(editor.replaceSelection(' and '), isTrue);
+      expect(textOf(editor), 'A ==blu== and ++ky++ here');
+      expect(caretOf(editor), 'A ==blu== and '.length);
+      expect(editor.undo(), isTrue);
+      expect(textOf(editor), text);
+      expect(editor.selection, range);
+      expect(editor.redo(), isTrue);
+      expect(textOf(editor), 'A ==blu== and ++ky++ here');
+    });
+
+    for (final inline in [true, false]) {
+      test('only a selected inline marker clears the draft (inline=$inline)',
+          () {
+        const text = 'A {{blue|why}} sea';
+        final editor =
+            controllerFor(text, 0, visible: true, noteMarkers: () => inline);
+        final base = editor.document.positionAt(0, 0);
+        editor.setSelection(
+            HomericSelection(
+              anchor: base + text.indexOf('e'),
+              head: base + text.indexOf('s'),
+            ),
+            navigation: true);
+        expect(editor.deleteBackward(), isTrue);
+        expect(textOf(editor), inline ? 'A {{blu}}sea' : 'A {{blu|why}}sea');
+        expect(editor.undo(), isTrue);
+        expect(textOf(editor), text);
+      });
+    }
+
+    test(
+        'raw selection edits are left alone without the opt-in or in source mode',
+        () {
+      const text = 'A ==blue== sea';
+      for (final visible in [true, false]) {
+        final editor =
+            controllerFor(text, 0, visible: visible, active: () => !visible);
+        final base = editor.document.positionAt(0, 0);
+        editor.setSelection(HomericSelection(anchor: base + 1, head: base + 5),
+            navigation: true);
+        expect(editor.replaceSelection('X'), isTrue);
+        expect(textOf(editor), 'AXlue== sea');
+      }
+    });
+  });
+
+  group('a footnote is a single visible marker', () {
+    for (final marker in ['^[A note with a 🐚]', '[^map]']) {
+      for (final forward in [false, true]) {
+        test('${forward ? "Delete" : "Backspace"} selects $marker first', () {
+          final text = 'a${marker}b';
+          const before = 1;
+          final after = before + marker.length;
+          final controller = controllerFor(text, forward ? before : after);
+          final remove =
+              forward ? controller.deleteForward : controller.deleteBackward;
+          expect(remove(), isTrue);
+          expect(textOf(controller), text);
+          final selected = controller.selection!;
+          final start = controller.document.positionAt(0, before);
+          final end = controller.document.positionAt(0, after);
+          expect(selected.anchor, forward ? start : end);
+          expect(selected.head, forward ? end : start);
+          expect(remove(), isTrue);
+          expect(textOf(controller), 'ab');
+          expect(caretOf(controller), before);
+          expect(controller.undo(), isTrue);
+          expect(textOf(controller), text);
+        });
+      }
+    }
+
+    test('leaves literal brackets and editing inside the source alone', () {
+      for (final (text, at, expected) in [
+        ('a^[map]b', 5, 'a^[mp]b'),
+        ('a[map]b', 6, 'a[mapb'),
+        ('a^[map]b', 8, 'a^[map]'),
+      ]) {
+        final controller = controllerFor(text, at);
+        controller.deleteBackward();
+        expect(textOf(controller), expected);
+      }
+    });
+  });
 
   group('Backspace after a folded mark', () {
     test('takes the last highlighted letter, not a hidden =', () {

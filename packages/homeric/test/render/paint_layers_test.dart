@@ -8,6 +8,7 @@
 
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart' hide Decoration;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homeric/homeric.dart';
@@ -130,6 +131,26 @@ void main() {
   });
 
   group('a range wrapping across lines hugs its glyphs', () {
+    testWidgets('a selected word at a soft wrap ends at its final letter',
+        (tester) async {
+      // "one post" ends at x=112. The next line fills the column.
+      final painted = <Rect>[];
+      final layer = PaintLayer(
+        range: DocRange(const DocOffset(4), const DocOffset(8)),
+        band: PaintBand.underlay,
+        painter: (_, rect, __) => painted.add(rect),
+        fit: PaintLayerFit.line,
+      );
+      await tester.pumpWidget(harness(
+        HomericParagraph(
+          source: sourceOf('one post extended tail'),
+          paintLayers: [layer],
+        ),
+        width: 182,
+      ));
+      expect(painted, [const Rect.fromLTWH(56, 0, 56, 14)]);
+    });
+
     // 14 glyphs fit the 200px harness: "aaaa bbbb cccc" fills line one and
     // its trailing space hangs at the wrap; "dddd eeee" is line two.
     const text = 'aaaa bbbb cccc dddd eeee';
@@ -184,6 +205,27 @@ void main() {
       expect(rects, hasLength(1));
       expect(rects.single.left, 0);
       expect(rects.single.right, 56);
+    });
+
+    testWidgets('a space is painted only when selected, even at a wrap',
+        (tester) async {
+      await tester.pumpWidget(harness(
+        HomericParagraph(source: sourceOf('one post extended tail')),
+        width: 182,
+      ));
+      final g = ParagraphGeometry(renderOf(tester));
+      List<Rect> selection(int start, int end) => g
+          .rectsForRange(DocRange(DocOffset(start), DocOffset(end)))
+          .value
+          .map((box) => box.toRect())
+          .toList();
+      expect(selection(8, 8), isEmpty);
+      expect(selection(8, 9), [const Rect.fromLTWH(112, 0, 14, 14)]);
+      expect(selection(4, 9), [const Rect.fromLTWH(56, 0, 70, 14)]);
+      expect(selection(4, 11), [
+        const Rect.fromLTWH(56, 0, 70, 14),
+        const Rect.fromLTWH(0, 14, 28, 14),
+      ]);
     });
 
     testWidgets('a selection layer keeps the gapless line shape',
@@ -432,7 +474,7 @@ void main() {
         find.byType(RepaintBoundary),
         matchesGoldenFile('goldens/paint_layers_decorated.png'),
       );
-    }, skip: !Platform.isMacOS); // Golden generated on macOS (plan guard).
+    }, skip: kIsWeb || !Platform.isMacOS); // Golden generated on macOS.
   });
 
   group('range spanning a slot (U3 integration)', () {

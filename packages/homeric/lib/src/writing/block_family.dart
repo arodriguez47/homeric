@@ -4,7 +4,8 @@
 /// lines "under" a line are simply the ones after it that start further
 /// in: a bullet's nested bullets and the paragraphs indented to its words.
 /// [HomericBlockFamily] finds that run and builds the moves that carry it,
-/// for a grip drag, a menu's Move up/down or ⌘⇧↑/↓.
+/// for a grip drag, a menu's Move up/down or ⌘⇧↑/↓. ⌘⇧↑/↓ over a selection
+/// of several lines moves all of them ([stepRun]).
 ///
 /// Where a line starts: a list line at its marker (its depth), a paragraph
 /// at its indent level; headings, quotes, fences and other non-prose lines
@@ -130,9 +131,45 @@ abstract final class HomericBlockFamily {
   }) {
     final index = document.indexOfBlockId(blockId);
     if (index == null || by == 0) return null;
+    final end = endOf(document, index, types: types, accepts: accepts);
+    return _step(document, index, end, by, types: types, accepts: accepts);
+  }
+
+  /// The move of a run of lines one step, up ([by] -1) or down ([by] 1),
+  /// as one transaction; null when it can't go. The run is [blockIds] (in
+  /// document order, contiguous: the lines a selection spans) and the
+  /// lines indented under its last line. It steps as a family does (see
+  /// [step]), measured from its first line: past the neighbouring line and
+  /// everything under that.
+  static Transaction? stepRun(
+    Document document,
+    List<String> blockIds,
+    int by, {
+    Set<String> types = HomericBlockIndent.defaultTypes,
+    HomericIndentFilter? accepts,
+  }) {
+    if (blockIds.isEmpty || by == 0) return null;
+    final from = document.indexOfBlockId(blockIds.first);
+    final last = document.indexOfBlockId(blockIds.last);
+    if (from == null || last == null || last < from) return null;
+    var end = last + 1;
+    for (var i = from; i <= last; i++) {
+      final familyEnd = endOf(document, i, types: types, accepts: accepts);
+      if (familyEnd > end) end = familyEnd;
+    }
+    return _step(document, from, end, by, types: types, accepts: accepts);
+  }
+
+  static Transaction? _step(
+    Document document,
+    int index,
+    int end,
+    int by, {
+    required Set<String> types,
+    required HomericIndentFilter? accepts,
+  }) {
     final blocks = document.blocks;
     final start = startOf(blocks[index], types: types, accepts: accepts);
-    final end = endOf(document, index, types: types, accepts: accepts);
     if (by < 0) {
       if (index == 0) return null;
       var above = index - 1;
@@ -192,6 +229,22 @@ abstract final class HomericBlockFamily {
     // ⌥ held (⌥⌘⇧↑/↓, or a drag dropped with ⌥): this line alone.
     if (HardwareKeyboard.instance.isAltPressed) {
       return HomericDocumentCommandResult.ignored;
+    }
+    // A selection over several lines: they move together, with the lines
+    // under the last of them, a step past the neighbouring family.
+    if (context.blockIds.length > 1) {
+      final transaction = stepRun(
+        document,
+        context.blockIds,
+        (context.targetIndex - document.indexOfBlockId(context.blockId)!).sign,
+        types: types,
+        accepts: accepts,
+      );
+      if (transaction == null) return HomericDocumentCommandResult.handled;
+      return HomericDocumentCommandResult.prepared(HomericPreparedCommand(
+        stages: <Transaction>[transaction],
+        selection: context.selection?.map(transaction.mapping),
+      ));
     }
     if (!hasChildren(document, context.blockId,
         types: types, accepts: accepts)) {

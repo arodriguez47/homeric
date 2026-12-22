@@ -3856,6 +3856,57 @@ void main() {
     );
   });
 
+  testWidgets('a selection over several blocks moves them all one step',
+      (tester) async {
+    final document = _document(<String>['alpha', 'beta', 'gamma', 'delta']);
+    final controller = HomericEditorController(
+      document: document,
+      selection: HomericSelection(
+        anchor: document.positionAt(1, 2),
+        head: document.positionAt(2, 3),
+      ),
+    );
+    final session = HomericTextInputSession(controller: controller);
+    final key = GlobalKey<HomericEditableDocumentState>();
+    addTearDown(session.dispose);
+    addTearDown(controller.dispose);
+    final runs = <List<String>>[];
+    await tester.pumpWidget(_editableDocument(
+      controller,
+      session,
+      key: key,
+      onMoveBlock: (context) {
+        runs.add(context.blockIds);
+        expect(context.isStep, isTrue);
+        expect(context.blockId, 'block-1');
+        return HomericDocumentCommandResult.ignored;
+      },
+    ));
+    await tester.pump();
+
+    expect(key.currentState!.moveActiveBlock(1), isTrue);
+    expect(runs, <List<String>>[
+      <String>['block-1', 'block-2'],
+    ]);
+    expect(
+      controller.document.blocks.map((block) => block.id),
+      <String>['block-0', 'block-3', 'block-1', 'block-2'],
+    );
+    final start = controller.document.resolve(controller.selection!.start);
+    final end = controller.document.resolve(controller.selection!.end);
+    expect((start as InlinePosition).block.id, 'block-1');
+    expect(start.offset, 2);
+    expect((end as InlinePosition).block.id, 'block-2');
+    expect(end.offset, 3);
+    expect(key.currentState!.moveActiveBlock(1), isFalse,
+        reason: 'the run is already last');
+    expect(controller.undo(), isTrue);
+    expect(
+      controller.document.blocks.map((block) => block.id),
+      <String>['block-0', 'block-1', 'block-2', 'block-3'],
+    );
+  });
+
   testWidgets('a move handler can tell a grabber drop from a one-line step',
       (tester) async {
     final document = _document(<String>['alpha', 'beta', 'gamma']);

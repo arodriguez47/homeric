@@ -200,6 +200,108 @@ void main() {
           ['  - I want short content', '- A form of constraint']);
     });
   });
+
+  group('a selection over several lines', () {
+    Future<(HomericEditorController, GlobalKey<HomericEditableDocumentState>)>
+        pumpWith(WidgetTester tester, List<String> lines, (int, int) anchor,
+            (int, int) head) async {
+      final document = _doc(lines);
+      final controller = HomericEditorController(
+        document: document,
+        selection: HomericSelection(
+          anchor: document.positionAt(anchor.$1, anchor.$2),
+          head: document.positionAt(head.$1, head.$2),
+        ),
+      );
+      final session = HomericTextInputSession(controller: controller);
+      addTearDown(session.dispose);
+      addTearDown(controller.dispose);
+      final key = GlobalKey<HomericEditableDocumentState>();
+      await tester.pumpWidget(_editor(controller, session, key: key));
+      await tester.pump();
+      return (controller, key);
+    }
+
+    String selected(HomericEditorController c) {
+      final s = c.selection!;
+      final from = c.document.resolve(s.start) as InlinePosition;
+      final to = c.document.resolve(s.end) as InlinePosition;
+      return '${from.block.id}:${from.offset}-${to.block.id}:${to.offset}';
+    }
+
+    testWidgets('moves every line it touches, one step, as one undo',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', 'b', 'c', 'd', 'e'], (1, 0), (2, 1));
+      expect(key.currentState!.selectedBlockRun(), ['l1', 'l2']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['a', 'd', 'b', 'c', 'e']);
+      expect(selected(controller), 'l1:0-l2:1',
+          reason: 'the selection stays on the same words');
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['b', 'c', 'a', 'd', 'e']);
+      expect(key.currentState!.moveActiveBlock(-1), isFalse,
+          reason: 'nothing above the first line');
+      expect(controller.undo(), isTrue);
+      expect(_text(controller.document), ['a', 'b', 'c', 'd', 'e']);
+      expect(controller.undo(), isTrue);
+      expect(_text(controller.document), ['a', 'd', 'b', 'c', 'e']);
+    });
+
+    testWidgets('a selection back up the page moves the same lines',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', 'b', 'c', 'd', 'e'], (3, 1), (1, 0));
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['a', 'e', 'b', 'c', 'd']);
+      expect(controller.selection!.head < controller.selection!.anchor, isTrue,
+          reason: 'the selection keeps its direction');
+    });
+
+    testWidgets('a line touched only at its very start stays', (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', 'b', 'c', 'd', 'e'], (1, 0), (3, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l1', 'l2']);
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['b', 'c', 'a', 'd', 'e']);
+    });
+
+    testWidgets('carries the lines under its last line, past whole families',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, _outline, (5, 3), (6, 4));
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), [
+        'There were several things',
+        '- Less friction',
+        '  - No titles',
+        '  Words under the bullet',
+        '- A form of constraint',
+        '  - I want short content',
+        '    - Supernotes did this',
+        '    - Hemingway helped',
+        '- Beautiful typography',
+      ]);
+      expect(controller.undo(), isTrue);
+      expect(_text(controller.document), _outline);
+    });
+
+    testWidgets('⌘⇧↓ moves the selected lines', (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', 'b', 'c', 'd', 'e'], (1, 0), (2, 1));
+      await key.currentState!.settleFocusOnBlock('l2');
+      await tester.pump();
+      const modifier = LogicalKeyboardKey.metaLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pump();
+      expect(_text(controller.document), ['a', 'd', 'b', 'c', 'e']);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+  });
 }
 
 Widget _editor(

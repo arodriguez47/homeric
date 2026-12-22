@@ -35,6 +35,8 @@ import 'editable_paragraph.dart'
 import 'editor_controller.dart';
 import 'selection_overlay.dart';
 import 'text_magnifier.dart';
+import '../transform/builders.dart';
+import '../transform/transaction.dart';
 
 typedef HomericEditableBlockBuilder = Widget Function(
   BuildContext context,
@@ -299,7 +301,7 @@ typedef HomericDocumentCommandHandler = HomericDocumentCommandResult Function(
 
 /// Epoch-bound context supplied before any block-reorder mutation.
 final class HomericBlockMoveContext {
-  const HomericBlockMoveContext._({
+  HomericBlockMoveContext._({
     required this.document,
     required this.selection,
     required this.composing,
@@ -309,7 +311,9 @@ final class HomericBlockMoveContext {
     required this.targetIndex,
     required this.isStep,
     required bool Function() isCurrent,
-  }) : _isCurrent = isCurrent;
+    List<String>? blockIds,
+  })  : blockIds = blockIds ?? <String>[blockId],
+        _isCurrent = isCurrent;
 
   final Document document;
   final HomericSelection? selection;
@@ -318,6 +322,13 @@ final class HomericBlockMoveContext {
   final int documentRevision;
   final String blockId;
   final int targetIndex;
+
+  /// The run of lines that moves, in document order, [blockId] first: the
+  /// lines a selection spans when ⌘⇧↑/↓ is pressed over several of them,
+  /// otherwise just [blockId]. A run always moves as a step
+  /// ([isStep]); its [targetIndex] is where a one-line move of the
+  /// neighbour it passes would put [blockId] (one up or one down).
+  final List<String> blockIds;
 
   /// Whether this is a one-line step (⌘⇧↑/↓, `moveBlockBy`) rather than a
   /// drop at [targetIndex] (the grabber): a host that moves groups steps
@@ -2436,9 +2447,129 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
   }
 
   /// Moves the active selection block by [delta] through the shared command.
+  ///
+  /// A selection over several lines moves every line it touches, as one
+  /// run (see [moveSelectedBlocksBy]).
   bool moveActiveBlock(int delta) {
+    final run = selectedBlockRun();
+    if (run != null && run.length > 1) return moveSelectedBlocksBy(delta);
     final blockId = widget.controller.activeBlockId;
     return blockId != null && moveBlockBy(blockId, delta);
+  }
+
+  /// The ids of the lines the selection touches, in document order; null
+  /// without an inline selection. A selection that ends at the very start
+  /// of a line (a triple-click, or a drag down to the next line's edge)
+  /// leaves that line out.
+  List<String>? selectedBlockRun() {
+    final document = widget.controller.document;
+    final selection = widget.controller.selection;
+    if (selection == null) return null;
+    final start = document.resolve(selection.start);
+    final end = document.resolve(selection.end);
+    if (start is! InlinePosition || end is! InlinePosition) return null;
+    var last = end.blockIndex;
+    if (last > start.blockIndex && end.offset == 0) last--;
+    return <String>[
+      for (var i = start.blockIndex; i <= last; i++) document.blocks[i].id,
+    ];
+  }
+
+  /// Moves every line the selection touches up ([delta] < 0) or down one
+  /// step, as one undoable change that keeps the selection on the same
+  /// words. Without a host [HomericEditableDocument.onMoveBlock], or when it
+  /// leaves the move to Homeric, the run steps past one neighbouring line.
+  bool moveSelectedBlocksBy(int delta) {
+    final controller = widget.controller;
+    final run = selectedBlockRun();
+    if (run == null ||
+        run.isEmpty ||
+        delta == 0 ||
+        controller.isReadOnly ||
+        controller.composing != null) {
+      return false;
+    }
+    if (run.length == 1) return moveBlockBy(run.single, delta);
+    final document = controller.document;
+    final from = document.indexOfBlockId(run.first)!;
+    final last = document.indexOfBlockId(run.last)!;
+    final by = delta.sign;
+    final neighbour = by < 0 ? from - 1 : last + 1;
+    if (neighbour < 0 || neighbour >= document.blockCount) return false;
+    final documentRevision = controller.documentRevision;
+    final stateRevision = controller.stateRevision;
+    final anchor = _captureViewportAnchor(run.first);
+    bool isCurrent() =>
+        mounted &&
+        controller.stateRevision == stateRevision &&
+        controller.documentRevision == documentRevision;
+    Transaction plainStep() => Transaction(document)
+      ..moveBlock(document.blocks[neighbour].id, by < 0 ? last : from);
+    final handler = widget.onMoveBlock;
+    var moved = false;
+    void applyPlain() {
+      final tx = plainStep();
+      moved = controller.applyPreparedCommand(HomericPreparedCommand(
+        stages: <Transaction>[tx],
+        selection: controller.selection?.map(tx.mapping),
+      ));
+    }
+
+    if (handler == null) {
+      applyPlain();
+    } else {
+      final result = handler(HomericBlockMoveContext._(
+        document: document,
+        selection: controller.selection,
+        composing: controller.composing,
+        stateRevision: stateRevision,
+        documentRevision: documentRevision,
+        blockId: run.first,
+        blockIds: List<String>.unmodifiable(run),
+        targetIndex: from + by,
+        isStep: true,
+        isCurrent: isCurrent,
+      ));
+      if (controller.stateRevision != stateRevision) {
+        throw StateError(
+          'A Homeric block move handler must return before editor state '
+          'changes.',
+        );
+      }
+      if (!isCurrent()) return false;
+      switch (result) {
+        case HomericDocumentCommandIgnored():
+          applyPlain();
+        case HomericDocumentCommandPrepared(:final command):
+          moved = controller.applyPreparedCommand(command);
+        case HomericDocumentCommandHandled():
+          moved = false;
+        case HomericDocumentCommandRejected(
+            :final reason,
+            :final announcement,
+          ):
+          widget.onMoveRejected?.call(HomericBlockMoveRejection(
+            reason: reason,
+            announcement: announcement,
+            blockId: run.first,
+            documentRevision: documentRevision,
+          ));
+          // Flutter 3.24 does not yet expose the multi-view announcement API.
+          // ignore: deprecated_member_use
+          SemanticsService.announce(announcement, Directionality.of(context));
+      }
+    }
+    if (!moved) return false;
+    _restoreViewportAnchor(anchor);
+    final activeBlockId = controller.activeBlockId;
+    if (activeBlockId != null) _scheduleActiveHostSettlement(activeBlockId);
+    // Flutter 3.24 does not yet expose the multi-view announcement API.
+    // ignore: deprecated_member_use
+    SemanticsService.announce(
+      'Moved ${run.length} blocks ${by < 0 ? 'up' : 'down'}',
+      Directionality.of(context),
+    );
+    return true;
   }
 
   /// Moves [blockId] by [delta] through one stale-safe controller request.

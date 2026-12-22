@@ -283,6 +283,18 @@ void main() {
       expect(selected(controller), 'l1:1-l1:2');
     });
 
+    testWidgets('a run ending on an empty line keeps it, step after step',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'c', 'd'], (0, 0), (2, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['c', 'd', 'a', '']);
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
+          reason: 'the empty line is still part of the run');
+    });
+
     testWidgets('carries the lines under its last line, past whole families',
         (tester) async {
       final (controller, key) =

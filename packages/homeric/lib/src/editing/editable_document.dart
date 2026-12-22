@@ -338,6 +338,49 @@ final class HomericBlockMoveContext {
 
   /// Whether the originating reorder capability still owns current state.
   bool get isCurrent => _isCurrent();
+
+  /// [selection] carried through [transaction], a move of this context's
+  /// run: see [runSelectionAfter].
+  HomericSelection? selectionAfter(Transaction transaction) {
+    final selection = this.selection;
+    return selection == null
+        ? null
+        : runSelectionAfter(transaction, selection, blockIds);
+  }
+
+  /// [selection] carried through [transaction], a move of the run
+  /// [blockIds], so that the run it reads as afterwards is still
+  /// [blockIds]. A run whose last line is empty can only end on that
+  /// line's offset 0, which reads as leaving the line out; the selection
+  /// ends at the start of the line after the run instead, as a fresh
+  /// selection over the same lines would.
+  static HomericSelection runSelectionAfter(
+    Transaction transaction,
+    HomericSelection selection,
+    List<String> blockIds,
+  ) {
+    final mapped = selection.map(transaction.mapping);
+    if (blockIds.isEmpty) return mapped;
+    final document = transaction.doc;
+    final last = document.indexOfBlockId(blockIds.last);
+    if (last == null ||
+        document.blocks[last].contentLength > 0 ||
+        last + 1 >= document.blockCount) {
+      return mapped;
+    }
+    final first = document.indexOfBlockId(blockIds.first);
+    final end = document.resolve(mapped.end);
+    if (first == null ||
+        first == last ||
+        end is! InlinePosition ||
+        end.blockIndex != last) {
+      return mapped;
+    }
+    final next = document.positionAt(last + 1, 0);
+    return mapped.isForward
+        ? mapped.copyWith(head: next)
+        : mapped.copyWith(anchor: next);
+  }
 }
 
 /// Consumer hook for grouping or rejecting one block-reorder request.
@@ -2546,7 +2589,11 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       final tx = plainStep();
       moved = controller.applyPreparedCommand(HomericPreparedCommand(
         stages: <Transaction>[tx],
-        selection: selection.map(tx.mapping),
+        selection: HomericBlockMoveContext.runSelectionAfter(
+          tx,
+          selection,
+          run,
+        ),
       ));
     }
 

@@ -283,6 +283,41 @@ void main() {
       expect(selected(controller), 'l1:1-l1:2');
     });
 
+    testWidgets('a run ending on an empty line keeps it, step after step',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'c', 'd', 'e'], (0, 0), (2, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['c', 'd', 'a', '', 'e']);
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
+          reason: 'the empty line is still part of the run');
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['a', '', 'c', 'd', 'e']);
+    });
+
+    testWidgets('a run landing above an empty last line leaves it out',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'c', ''], (0, 0), (2, 0));
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['c', 'a', '', '']);
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1']);
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['a', '', 'c', '']);
+    });
+
+    testWidgets('a fresh selection to an empty line\'s start leaves it out',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'b'], (0, 0), (1, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l0']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['', 'a', 'b']);
+    });
+
     testWidgets('carries the lines under its last line, past whole families',
         (tester) async {
       final (controller, key) =

@@ -243,7 +243,7 @@ abstract final class HomericBlockFamily {
       if (transaction == null) return HomericDocumentCommandResult.handled;
       return HomericDocumentCommandResult.prepared(HomericPreparedCommand(
         stages: <Transaction>[transaction],
-        selection: context.selection?.map(transaction.mapping),
+        selection: context.selectionAfter(transaction),
       ));
     }
     if (!hasChildren(document, context.blockId,

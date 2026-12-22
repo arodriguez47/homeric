@@ -298,6 +298,17 @@ void main() {
       expect(_text(controller.document), ['a', '', 'c', 'd', 'e']);
     });
 
+    testWidgets('a run landing above an empty last line leaves it out',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'c', ''], (0, 0), (2, 0));
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['c', 'a', '', '']);
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1']);
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['a', '', 'c', '']);
+    });
+
     testWidgets('a fresh selection to an empty line\'s start leaves it out',
         (tester) async {
       final (controller, key) =

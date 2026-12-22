@@ -2525,13 +2525,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     final end = document.resolve(selection.end);
     if (start is! InlinePosition || end is! InlinePosition) return null;
     var last = end.blockIndex;
-    // The document's last line, empty, can be reached by no other end, so
-    // a selection ending on it takes it in.
-    final lastLineEmpty =
-        last == document.blockCount - 1 && end.block.contentLength == 0;
-    if (last > start.blockIndex && end.offset == 0 && !lastLineEmpty) {
-      last--;
-    }
+    if (last > start.blockIndex && end.offset == 0) last--;
     return <String>[
       for (var i = start.blockIndex; i <= last; i++) document.blocks[i].id,
     ];

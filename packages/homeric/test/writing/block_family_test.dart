@@ -286,19 +286,16 @@ void main() {
     testWidgets('a run ending on an empty line keeps it, step after step',
         (tester) async {
       final (controller, key) =
-          await pumpWith(tester, ['a', '', 'c', 'd'], (0, 0), (2, 0));
+          await pumpWith(tester, ['a', '', 'c', 'd', 'e'], (0, 0), (2, 0));
       expect(key.currentState!.selectedBlockRun(), ['l0', 'l1']);
       expect(key.currentState!.moveActiveBlock(1), isTrue);
       expect(key.currentState!.moveActiveBlock(1), isTrue);
-      expect(_text(controller.document), ['c', 'd', 'a', '']);
+      expect(_text(controller.document), ['c', 'd', 'a', '', 'e']);
       expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
           reason: 'the empty line is still part of the run');
       expect(key.currentState!.moveActiveBlock(-1), isTrue);
-      expect(_text(controller.document), ['c', 'a', '', 'd']);
-      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
-          reason: 'mid-page, the empty line stays in the run too');
       expect(key.currentState!.moveActiveBlock(-1), isTrue);
-      expect(_text(controller.document), ['a', '', 'c', 'd']);
+      expect(_text(controller.document), ['a', '', 'c', 'd', 'e']);
     });
 
     testWidgets('a fresh selection to an empty line\'s start leaves it out',

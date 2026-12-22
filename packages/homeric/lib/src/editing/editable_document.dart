@@ -2475,6 +2475,24 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     ];
   }
 
+  static HomericSelection _selectionWithinRun(
+    Document document,
+    HomericSelection selection, {
+    required int lastIndex,
+  }) {
+    final end = document.resolve(selection.end);
+    if (end is! InlinePosition || end.blockIndex <= lastIndex) {
+      return selection;
+    }
+    final runEnd = document.positionAt(
+      lastIndex,
+      document.blocks[lastIndex].contentLength,
+    );
+    return selection.isForward
+        ? selection.copyWith(head: runEnd)
+        : selection.copyWith(anchor: runEnd);
+  }
+
   /// Moves every line the selection touches up ([delta] < 0) or down one
   /// step, as one undoable change that keeps the selection on the same
   /// words. Without a host [HomericEditableDocument.onMoveBlock], or when it
@@ -2499,6 +2517,11 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     final documentRevision = controller.documentRevision;
     final stateRevision = controller.stateRevision;
     final anchor = _captureViewportAnchor(run.first);
+    // A selection ending at the very start of the line after the run ends
+    // on that line, which stays: end it at the run's last letter instead,
+    // so it travels with the run and never takes in the lines it passes.
+    final selection =
+        _selectionWithinRun(document, controller.selection!, lastIndex: last);
     bool isCurrent() =>
         mounted &&
         controller.stateRevision == stateRevision &&
@@ -2511,7 +2534,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       final tx = plainStep();
       moved = controller.applyPreparedCommand(HomericPreparedCommand(
         stages: <Transaction>[tx],
-        selection: controller.selection?.map(tx.mapping),
+        selection: selection.map(tx.mapping),
       ));
     }
 
@@ -2520,7 +2543,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     } else {
       final result = handler(HomericBlockMoveContext._(
         document: document,
-        selection: controller.selection,
+        selection: selection,
         composing: controller.composing,
         stateRevision: stateRevision,
         documentRevision: documentRevision,

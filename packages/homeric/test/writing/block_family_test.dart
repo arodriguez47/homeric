@@ -265,6 +265,12 @@ void main() {
       expect(key.currentState!.selectedBlockRun(), ['l1', 'l2']);
       expect(key.currentState!.moveActiveBlock(-1), isTrue);
       expect(_text(controller.document), ['b', 'c', 'a', 'd', 'e']);
+      expect(selected(controller), 'l1:0-l2:1',
+          reason: 'the selection ends with the run, not on the line it passed');
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['a', 'd', 'b', 'c', 'e']);
+      expect(selected(controller), 'l1:0-l2:1');
     });
 
     testWidgets('carries the lines under its last line, past whole families',

@@ -2452,7 +2452,20 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
   /// run (see [moveSelectedBlocksBy]).
   bool moveActiveBlock(int delta) {
     final run = selectedBlockRun();
-    if (run != null && run.length > 1) return moveSelectedBlocksBy(delta);
+    // One line can be all that's left of a selection that crosses into
+    // the next line's very start: it still moves as a run, since a single
+    // line's move needs the selection inside that line.
+    final selection = widget.controller.selection;
+    final document = widget.controller.document;
+    final anchor =
+        selection == null ? null : document.resolve(selection.anchor);
+    final head = selection == null ? null : document.resolve(selection.head);
+    final crossesBlocks = anchor is InlinePosition &&
+        head is InlinePosition &&
+        anchor.blockIndex != head.blockIndex;
+    if (run != null && (run.length > 1 || crossesBlocks)) {
+      return moveSelectedBlocksBy(delta);
+    }
     final blockId = widget.controller.activeBlockId;
     return blockId != null && moveBlockBy(blockId, delta);
   }
@@ -2507,7 +2520,6 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
         controller.composing != null) {
       return false;
     }
-    if (run.length == 1) return moveBlockBy(run.single, delta);
     final document = controller.document;
     final from = document.indexOfBlockId(run.first)!;
     final last = document.indexOfBlockId(run.last)!;
@@ -2589,7 +2601,9 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     // Flutter 3.24 does not yet expose the multi-view announcement API.
     // ignore: deprecated_member_use
     SemanticsService.announce(
-      'Moved ${run.length} blocks ${by < 0 ? 'up' : 'down'}',
+      run.length == 1
+          ? 'Moved block ${by < 0 ? 'up' : 'down'}'
+          : 'Moved ${run.length} blocks ${by < 0 ? 'up' : 'down'}',
       Directionality.of(context),
     );
     return true;

@@ -273,6 +273,16 @@ void main() {
       expect(selected(controller), 'l1:0-l2:1');
     });
 
+    testWidgets('one line selected to the next line\'s edge still moves',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', 'bb', 'c', 'd'], (1, 1), (2, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l1']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['a', 'c', 'bb', 'd']);
+      expect(selected(controller), 'l1:1-l1:2');
+    });
+
     testWidgets('carries the lines under its last line, past whole families',
         (tester) async {
       final (controller, key) =

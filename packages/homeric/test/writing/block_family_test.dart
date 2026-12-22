@@ -293,6 +293,21 @@ void main() {
       expect(_text(controller.document), ['c', 'd', 'a', '']);
       expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
           reason: 'the empty line is still part of the run');
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['c', 'a', '', 'd']);
+      expect(key.currentState!.selectedBlockRun(), ['l0', 'l1'],
+          reason: 'mid-page, the empty line stays in the run too');
+      expect(key.currentState!.moveActiveBlock(-1), isTrue);
+      expect(_text(controller.document), ['a', '', 'c', 'd']);
+    });
+
+    testWidgets('a fresh selection to an empty line\'s start leaves it out',
+        (tester) async {
+      final (controller, key) =
+          await pumpWith(tester, ['a', '', 'b'], (0, 0), (1, 0));
+      expect(key.currentState!.selectedBlockRun(), ['l0']);
+      expect(key.currentState!.moveActiveBlock(1), isTrue);
+      expect(_text(controller.document), ['', 'a', 'b']);
     });
 
     testWidgets('carries the lines under its last line, past whole families',

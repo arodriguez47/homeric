@@ -103,4 +103,23 @@ void main() {
     expect(cache.retainedEntryCount, 0);
     expect(cache.offsetBefore(2), 40);
   });
+
+  test('an assumed height stands until the row measures again', () {
+    final cache = BlockHeightCache(estimatedHeight: 20)
+      ..replaceOrder(<String>['a', 'b', 'c']);
+    cache.assume('b', 0);
+    expect(cache.offsetBefore(3), 40);
+    cache.assume('b', null);
+    expect(cache.offsetBefore(3), 60);
+    final witness = cache.prepareMeasurement(
+      blockId: 'b',
+      documentRevision: 1,
+      layoutSignature: 'wide',
+    );
+    cache.record(witness, 50);
+    cache.assume('b', 0);
+    expect(cache.offsetBefore(3), 40);
+    // The old witness can no longer report: the next layout measures anew.
+    expect(cache.record(witness, 50), isNull);
+  });
 }

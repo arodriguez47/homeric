@@ -132,6 +132,22 @@ final class BlockHeightCache {
     return BlockHeightChange(index: index, delta: delta);
   }
 
+  /// Takes [height] as [blockId]'s height without a measurement (null:
+  /// unknown, the estimate), and forgets its witness so its next layout
+  /// measures again. For rows whose height is known without building them,
+  /// such as a row a host folded out of sight.
+  void assume(String blockId, double? height) {
+    _witnesses.remove(blockId);
+    final index = _indices[blockId];
+    final previous = _heights[blockId] ?? estimatedHeight;
+    if (height == null) {
+      _heights.remove(blockId);
+    } else {
+      _heights[blockId] = height;
+    }
+    if (index != null) _add(index, (height ?? estimatedHeight) - previous);
+  }
+
   double offsetBefore(int index) {
     final clamped = index.clamp(0, _order.length);
     var cursor = clamped;

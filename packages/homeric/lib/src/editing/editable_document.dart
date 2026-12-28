@@ -1433,14 +1433,26 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     // Rows out of the mounted range never rebuild to report their new
     // height: a folded row is known to take none, an unfolded one is
     // unknown again until it lays out.
+    // A mounted row measures itself on the rebuild, which keeps the
+    // viewport's anchor; only the rest are assumed.
     for (final id in now.difference(_hiddenSeen)) {
-      _heightCache.assume(id, 0);
+      if (!_mountedRows.containsKey(id)) _heightCache.assume(id, 0);
     }
     for (final id in _hiddenSeen.difference(now)) {
-      _heightCache.assume(id, null);
+      if (!_mountedRows.containsKey(id)) _heightCache.assume(id, null);
     }
     _hiddenSeen = Set<String>.of(now);
     if (mounted) setState(() {});
+  }
+
+  /// Folded rows the cache has no height for (a fresh cache, a block back
+  /// from undo) take none, as they will once laid out.
+  void _assumeFoldedHeights() {
+    for (final id in _hiddenSeen) {
+      if (_heightCache.heightFor(id) == null && !_mountedRows.containsKey(id)) {
+        _heightCache.assume(id, 0);
+      }
+    }
   }
 
   void _scrollPaddingChanged() {
@@ -2509,9 +2521,9 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     if (widget.controller.document.indexOfBlockId(blockId) == null) {
       return HomericFocusSettlementResult.missing;
     }
+    final generation = ++_focusRequestGeneration;
     // A folded row has no paragraph to take focus; the host unfolds first.
     if (isBlockHidden(blockId)) return HomericFocusSettlementResult.notReached;
-    final generation = ++_focusRequestGeneration;
     final mountedFocus = _mountedFocusNodes[blockId];
     if (mountedFocus != null) {
       mountedFocus.requestFocus();
@@ -2532,7 +2544,9 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       };
     }
     final focusNode = _mountedFocusNodes[blockId];
-    if (focusNode == null) return HomericFocusSettlementResult.notReached;
+    if (focusNode == null || isBlockHidden(blockId)) {
+      return HomericFocusSettlementResult.notReached;
+    }
     focusNode.requestFocus();
     return HomericFocusSettlementResult.focused;
   }
@@ -2710,20 +2724,32 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     final document = widget.controller.document;
     final sourceIndex = document.indexOfBlockId(blockId);
     if (sourceIndex == null) return false;
-    var targetIndex = sourceIndex + delta;
-    // A step passes a folded run whole, as the writer sees it.
-    final step = delta > 0 ? 1 : -1;
-    while (targetIndex >= 0 &&
-        targetIndex < document.blockCount &&
-        isBlockHidden(document.blocks[targetIndex].id)) {
-      targetIndex += step;
+    final targetIndex = delta.abs() == 1
+        ? _visibleStep(sourceIndex, delta)
+        : sourceIndex + delta;
+    if (targetIndex == null ||
+        targetIndex < 0 ||
+        targetIndex >= document.blockCount) {
+      return false;
     }
-    if (targetIndex < 0 || targetIndex >= document.blockCount) return false;
     return _moveBlock(
       _captureMoveWitness(sourceIndex),
       targetIndex,
       isStep: true,
     );
+  }
+
+  /// Where a one-place step from [index] lands, past folded rows as the
+  /// writer sees them; null at the edge.
+  int? _visibleStep(int index, int delta) {
+    final document = widget.controller.document;
+    var target = index + delta;
+    while (target >= 0 &&
+        target < document.blockCount &&
+        isBlockHidden(document.blocks[target].id)) {
+      target += delta;
+    }
+    return target < 0 || target >= document.blockCount ? null : target;
   }
 
   Future<HomericScrollToBlockResult> scrollToBlock(String blockId) =>
@@ -3489,6 +3515,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     _heightOrderStructureRevision = structureRevision;
     final blockIds = document.blocks.map((block) => block.id).toList();
     _heightCache.replaceOrder(blockIds);
+    _assumeFoldedHeights();
     _paragraphLayoutCache.retainKeys(blockIds.toSet());
     _heightOrderRebuildCount++;
     _restoreViewportAnchor(viewportAnchor);
@@ -3602,9 +3629,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       _globalLayoutSignature = globalLayoutSignature;
       _heightCache.invalidateAll();
       // Folded rows still take no room.
-      for (final id in _hiddenSeen) {
-        _heightCache.assume(id, 0);
-      }
+      _assumeFoldedHeights();
     }
     final document = widget.controller.document;
     final documentActions = <CustomSemanticsAction, VoidCallback>{
@@ -3689,6 +3714,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
                   grabberWidth: widget.blockGrabberWidth,
                   grabberCenterY: widget.blockGrabberCenterY,
                   onMove: (delta) => moveBlockBy(block.id, delta),
+                  canStep: (delta) => _visibleStep(index, delta) != null,
                   onHeight: _recordHeight,
                   onLayoutChanged: mountedGeometryChanged,
                   onMount: (row) {
@@ -3873,6 +3899,7 @@ class _DocumentBlockRow extends StatefulWidget {
     required this.grabberWidth,
     required this.grabberCenterY,
     required this.onMove,
+    required this.canStep,
     required this.onHeight,
     required this.onLayoutChanged,
     required this.onMount,
@@ -3895,6 +3922,9 @@ class _DocumentBlockRow extends StatefulWidget {
   final double grabberWidth;
   final double Function(BuildContext context, Block block)? grabberCenterY;
   final ValueChanged<int> onMove;
+
+  /// Whether a one-place step either way has a visible row to pass.
+  final bool Function(int delta) canStep;
   final void Function(BlockHeightWitness witness, double height) onHeight;
   final VoidCallback onLayoutChanged;
   final void Function(_DocumentBlockRowState row) onMount;
@@ -4031,8 +4061,8 @@ class _DocumentBlockRowState extends State<_DocumentBlockRow>
     final grabberTextStyle = TextStyle(
       color: inheritedColor.withAlpha(255),
     ).merge(widget.grabberStyle.textStyle);
-    final canMoveUp = canReorder && widget.index > 0;
-    final canMoveDown = canReorder && widget.index + 1 < widget.totalCount;
+    final canMoveUp = canReorder && widget.canStep(-1);
+    final canMoveDown = canReorder && widget.canStep(1);
     final actions = <CustomSemanticsAction, VoidCallback>{
       if (canMoveUp)
         const CustomSemanticsAction(label: 'Move block up'): () {

@@ -887,6 +887,7 @@ class HomericEditableDocument extends StatefulWidget {
     this.selectionMenuItemsBuilder,
     this.selectionFormatBarBuilder,
   })  : blockBuilder = null,
+        hiddenBlockIds = null,
         blockGrabberStyle = const HomericBlockGrabberStyle(),
         blockGrabberWidth = kHomericBlockGrabberWidth,
         blockGrabberCenterY = null,
@@ -906,6 +907,7 @@ class HomericEditableDocument extends StatefulWidget {
     required this.controller,
     required this.inputSession,
     required this.blockBuilder,
+    this.hiddenBlockIds,
     this.blockGrabberCenterY,
     this.blockGrabberWidth = kHomericBlockGrabberWidth,
     this.scrollController,
@@ -942,6 +944,7 @@ class HomericEditableDocument extends StatefulWidget {
     required this.controller,
     required this.inputSession,
     required this.blockBuilder,
+    this.hiddenBlockIds,
     this.blockGrabberCenterY,
     this.scrollController,
     this.scrollPadding,
@@ -973,6 +976,15 @@ class HomericEditableDocument extends StatefulWidget {
   final HomericTextInputSession inputSession;
   final Widget? child;
   final HomericEditableBlockBuilder? blockBuilder;
+
+  /// Blocks the host has folded out of sight, by id.
+  ///
+  /// A hidden block keeps its place, text and identity in the document; its
+  /// row lays out at zero height, paints nothing, takes no pointer, focus or
+  /// semantics, and arrow keys step over it. Nothing else changes: undo,
+  /// saved text and commands still see every block, so a host that hides
+  /// blocks owns revealing them before a caret, find or edit lands inside.
+  final ValueListenable<Set<String>>? hiddenBlockIds;
   final ScrollController? scrollController;
   final EdgeInsetsGeometry padding;
 
@@ -1308,6 +1320,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     _captureSemanticsState();
     widget.controller.addListener(_controllerChanged);
     widget.scrollPadding?.addListener(_scrollPaddingChanged);
+    widget.hiddenBlockIds?.addListener(_hiddenBlocksChanged);
     FocusManager.instance.addListener(_focusTreeChanged);
     WidgetsBinding.instance.addObserver(this);
   }
@@ -1364,6 +1377,10 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
       oldWidget.inputSession.resumeDeltas();
       if (_selectionDragActive) widget.inputSession.suspendDeltas();
     }
+    if (!identical(oldWidget.hiddenBlockIds, widget.hiddenBlockIds)) {
+      oldWidget.hiddenBlockIds?.removeListener(_hiddenBlocksChanged);
+      widget.hiddenBlockIds?.addListener(_hiddenBlocksChanged);
+    }
     if (scrollPaddingChanged) {
       oldWidget.scrollPadding?.removeListener(_scrollPaddingChanged);
       widget.scrollPadding?.addListener(_scrollPaddingChanged);
@@ -1401,6 +1418,14 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
             oldWidget.layoutRevision != widget.layoutRevision)) {
       _scheduleTypewriterFocus(force: true);
     }
+  }
+
+  /// Whether the host has folded [blockId] out of sight.
+  bool isBlockHidden(String blockId) =>
+      widget.hiddenBlockIds?.value.contains(blockId) ?? false;
+
+  void _hiddenBlocksChanged() {
+    if (mounted) setState(() {});
   }
 
   void _scrollPaddingChanged() {
@@ -2324,7 +2349,13 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     if (sourceIndex == null || selection == null) return false;
     final backward = direction == CaretMovementDirection.left ||
         direction == CaretMovementDirection.up;
-    final targetIndex = sourceIndex + (backward ? -1 : 1);
+    var targetIndex = sourceIndex + (backward ? -1 : 1);
+    // Folded blocks are out of sight: the caret steps over them.
+    while (targetIndex >= 0 &&
+        targetIndex < document.blockCount &&
+        isBlockHidden(document.blocks[targetIndex].id)) {
+      targetIndex += backward ? -1 : 1;
+    }
     if (targetIndex < 0 || targetIndex >= document.blockCount) return false;
     final targetBlock = document.blocks[targetIndex];
     var targetOffset = backward ? targetBlock.contentLength : 0;
@@ -3484,6 +3515,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     FocusManager.instance.removeListener(_focusTreeChanged);
     widget.controller.removeListener(_controllerChanged);
     widget.scrollPadding?.removeListener(_scrollPaddingChanged);
+    widget.hiddenBlockIds?.removeListener(_hiddenBlocksChanged);
     _releasePendingInput(widget.inputSession);
     if (_selectionDragActive) widget.inputSession.resumeDeltas();
     _commandHosts.clear();
@@ -3595,6 +3627,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
               ),
               itemBuilder: (context, index) {
                 final block = document.blocks[index];
+                final hidden = isBlockHidden(block.id);
                 final witness = _heightCache.prepareMeasurement(
                   blockId: block.id,
                   documentRevision: widget.controller.documentRevision,
@@ -3606,12 +3639,14 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
                     widget.blockGrabberWidth,
                     widget.blockGrabberStyle.alignment,
                     widget.blockGrabberStyle.holdsRowHeight,
+                    hidden,
                   ),
                 );
                 return _DocumentBlockRow(
                   key: _rowKeyFor(block.id),
                   controller: widget.controller,
                   block: block,
+                  hidden: hidden,
                   index: index,
                   totalCount: document.blockCount,
                   builder: widget.blockBuilder!,
@@ -3798,6 +3833,7 @@ class _DocumentBlockRow extends StatefulWidget {
     super.key,
     required this.controller,
     required this.block,
+    this.hidden = false,
     required this.index,
     required this.totalCount,
     required this.builder,
@@ -3817,6 +3853,9 @@ class _DocumentBlockRow extends StatefulWidget {
 
   final HomericEditorController controller;
   final Block block;
+
+  /// Folded out of sight by the host: no height, paint, focus or semantics.
+  final bool hidden;
   final int index;
   final int totalCount;
   final HomericEditableBlockBuilder builder;
@@ -3882,7 +3921,7 @@ class _DocumentBlockRowState extends State<_DocumentBlockRow>
   }
 
   @override
-  bool get wantKeepAlive => widget.keepAlive();
+  bool get wantKeepAlive => !widget.hidden && widget.keepAlive();
 
   @override
   void initState() {
@@ -3923,6 +3962,14 @@ class _DocumentBlockRowState extends State<_DocumentBlockRow>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (widget.hidden) {
+      return _MeasureNaturalHeight(
+        witness: widget.witness,
+        onHeight: widget.onHeight,
+        onLayoutChanged: widget.onLayoutChanged,
+        child: const SizedBox(width: double.infinity, height: 0),
+      );
+    }
     final grabberWidth = widget.grabberWidth;
     final content = CompositedTransformTarget(
       key: _contentKey,

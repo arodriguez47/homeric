@@ -3109,6 +3109,62 @@ void main() {
     _expectSelectionHead(controller, blockId: 'block-1', offset: 1);
   });
 
+  testWidgets('hidden blocks take no room and arrows step over them',
+      (tester) async {
+    final controller = HomericEditorController(
+      document: _document(<String>['ab', 'hidden one', 'hidden two', 'cd']),
+    );
+    final session = HomericTextInputSession(controller: controller);
+    final hidden = ValueNotifier<Set<String>>({'block-1', 'block-2'});
+    addTearDown(session.dispose);
+    addTearDown(controller.dispose);
+    addTearDown(hidden.dispose);
+
+    await tester.pumpWidget(
+      _editableDocument(controller, session, hiddenBlockIds: hidden),
+    );
+    await tester.pump();
+    expect(
+        find.byKey(const ValueKey('homeric-editable-block-1')), findsNothing);
+    expect(
+        find.byKey(const ValueKey('homeric-editable-block-2')), findsNothing);
+    final first =
+        tester.getRect(find.byKey(const ValueKey('homeric-editable-block-0')));
+    final last =
+        tester.getRect(find.byKey(const ValueKey('homeric-editable-block-3')));
+    // The last row stands one row below the first: the two hidden rows
+    // hold no height.
+    expect(last.top - first.top, moreOrLessEquals(kHomericBlockGrabberWidth));
+
+    await tester.tap(find.byKey(const ValueKey('homeric-editable-block-0')));
+    controller.setSelection(
+      HomericSelection.collapsed(controller.document.positionAt(0, 1)),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    _expectSelectionHead(controller, blockId: 'block-3', offset: 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    _expectSelectionHead(controller, blockId: 'block-0', offset: 1);
+    controller.setSelection(
+      HomericSelection.collapsed(controller.document.positionAt(0, 2)),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    _expectSelectionHead(controller, blockId: 'block-3', offset: 0);
+
+    // Revealed, the rows come back with their words.
+    hidden.value = const {};
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('homeric-editable-block-1')),
+      findsOneWidget,
+    );
+    expect(controller.document.blocks[1].text, 'hidden one');
+  });
+
   for (final extend in [false, true]) {
     testWidgets(
         'vertical arrows cross single-line blocks and retain preferred x (extend=$extend)',
@@ -5895,6 +5951,7 @@ Widget _editableDocument(
   TextStyle? baseStyle,
   BlockParagraphSpec paragraphSpec = const BlockParagraphSpec(),
   ValueListenable<EdgeInsetsGeometry>? scrollPadding,
+  ValueListenable<Set<String>>? hiddenBlockIds,
 }) =>
     _withOverlay(SizedBox(
       width: 500,
@@ -5912,6 +5969,7 @@ Widget _editableDocument(
         cacheExtent: 0,
         estimatedBlockHeight: 44,
         scrollPadding: scrollPadding,
+        hiddenBlockIds: hiddenBlockIds,
         blockBuilder: (context, block, focusNode) => HomericEditableParagraph(
           controller: controller,
           inputSession: session,

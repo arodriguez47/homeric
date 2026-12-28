@@ -1321,6 +1321,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     widget.controller.addListener(_controllerChanged);
     widget.scrollPadding?.addListener(_scrollPaddingChanged);
     widget.hiddenBlockIds?.addListener(_hiddenBlocksChanged);
+    _hiddenSeen = Set<String>.of(widget.hiddenBlockIds?.value ?? const {});
     FocusManager.instance.addListener(_focusTreeChanged);
     WidgetsBinding.instance.addObserver(this);
   }
@@ -1380,6 +1381,7 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     if (!identical(oldWidget.hiddenBlockIds, widget.hiddenBlockIds)) {
       oldWidget.hiddenBlockIds?.removeListener(_hiddenBlocksChanged);
       widget.hiddenBlockIds?.addListener(_hiddenBlocksChanged);
+      _hiddenBlocksChanged();
     }
     if (scrollPaddingChanged) {
       oldWidget.scrollPadding?.removeListener(_scrollPaddingChanged);
@@ -1424,7 +1426,20 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
   bool isBlockHidden(String blockId) =>
       widget.hiddenBlockIds?.value.contains(blockId) ?? false;
 
+  Set<String> _hiddenSeen = const <String>{};
+
   void _hiddenBlocksChanged() {
+    final now = widget.hiddenBlockIds?.value ?? const <String>{};
+    // Rows out of the mounted range never rebuild to report their new
+    // height: a folded row is known to take none, an unfolded one is
+    // unknown again until it lays out.
+    for (final id in now.difference(_hiddenSeen)) {
+      _heightCache.assume(id, 0);
+    }
+    for (final id in _hiddenSeen.difference(now)) {
+      _heightCache.assume(id, null);
+    }
+    _hiddenSeen = Set<String>.of(now);
     if (mounted) setState(() {});
   }
 
@@ -2494,6 +2509,8 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     if (widget.controller.document.indexOfBlockId(blockId) == null) {
       return HomericFocusSettlementResult.missing;
     }
+    // A folded row has no paragraph to take focus; the host unfolds first.
+    if (isBlockHidden(blockId)) return HomericFocusSettlementResult.notReached;
     final generation = ++_focusRequestGeneration;
     final mountedFocus = _mountedFocusNodes[blockId];
     if (mountedFocus != null) {
@@ -2693,7 +2710,14 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     final document = widget.controller.document;
     final sourceIndex = document.indexOfBlockId(blockId);
     if (sourceIndex == null) return false;
-    final targetIndex = sourceIndex + delta;
+    var targetIndex = sourceIndex + delta;
+    // A step passes a folded run whole, as the writer sees it.
+    final step = delta > 0 ? 1 : -1;
+    while (targetIndex >= 0 &&
+        targetIndex < document.blockCount &&
+        isBlockHidden(document.blocks[targetIndex].id)) {
+      targetIndex += step;
+    }
     if (targetIndex < 0 || targetIndex >= document.blockCount) return false;
     return _moveBlock(
       _captureMoveWitness(sourceIndex),
@@ -3577,6 +3601,10 @@ class HomericEditableDocumentState extends State<HomericEditableDocument>
     if (_globalLayoutSignature != globalLayoutSignature) {
       _globalLayoutSignature = globalLayoutSignature;
       _heightCache.invalidateAll();
+      // Folded rows still take no room.
+      for (final id in _hiddenSeen) {
+        _heightCache.assume(id, 0);
+      }
     }
     final document = widget.controller.document;
     final documentActions = <CustomSemanticsAction, VoidCallback>{
@@ -4470,9 +4498,17 @@ class _MeasureNaturalHeight extends SingleChildRenderObjectWidget {
 /// and scrolling reach none of them, so they never signal.
 class _RenderMeasureNaturalHeight extends RenderProxyBox {
   _RenderMeasureNaturalHeight(
-      this.witness, this.onHeight, this.onLayoutChanged);
+      this._witness, this.onHeight, this.onLayoutChanged);
 
-  BlockHeightWitness witness;
+  BlockHeightWitness get witness => _witness;
+  BlockHeightWitness _witness;
+  set witness(BlockHeightWitness value) {
+    if (identical(value, _witness)) return;
+    _witness = value;
+    // A fresh witness must hear a height even when the child is unchanged.
+    markNeedsLayout();
+  }
+
   void Function(BlockHeightWitness witness, double height) onHeight;
   VoidCallback onLayoutChanged;
 

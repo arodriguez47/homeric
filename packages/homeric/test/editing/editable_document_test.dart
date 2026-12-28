@@ -3155,6 +3155,22 @@ void main() {
     await tester.pump();
     _expectSelectionHead(controller, blockId: 'block-3', offset: 0);
 
+    // A step passes folded rows: the visible order changes by one place.
+    final key = find.byType(HomericEditableDocument).evaluate().single
+        as StatefulElement;
+    final state = key.state as HomericEditableDocumentState;
+    expect(state.moveBlockBy('block-3', -1), isTrue);
+    await tester.pump();
+    expect([for (final b in controller.document.blocks) b.id],
+        ['block-3', 'block-0', 'block-1', 'block-2']);
+    expect(state.moveBlockBy('block-3', 1), isTrue);
+    await tester.pump();
+    expect([for (final b in controller.document.blocks) b.id],
+        ['block-0', 'block-3', 'block-1', 'block-2']);
+    expect(controller.undo(), isTrue);
+    expect(controller.undo(), isTrue);
+    await tester.pump();
+
     // Revealed, the rows come back with their words.
     hidden.value = const {};
     await tester.pump();

@@ -231,6 +231,21 @@ void main() {
     expect(shown(c), 'a [[id|foo]]^qux b');
   });
 
+  group('letters that repeat over the cut stay in their own link:', () {
+    for (final (before, after) in [
+      ('[[a|fo^o]]\n[[b|f^oo]]', '[[a|fo]]^oo'),
+      ('[[a|f^oo]]\n[[b|fo^o]]', '[[a|f]]^o'),
+      ('[[a|fo^o]]\n^oo', '[[a|fo]]^oo'),
+      ('oo^\n[[b|o^o]]', 'oo^o'),
+    ]) {
+      test(before.replaceAll('\n', ' / '), () {
+        final c = editor(before);
+        c.replaceSelectionStructurally('');
+        expect(shown(c), after);
+      });
+    }
+  });
+
   test('joining blocks and rewriting links elsewhere mends nothing', () {
     final c = editor('a [[id|foo]]\n^[[ie|bar]] b');
     c.deleteBackward();

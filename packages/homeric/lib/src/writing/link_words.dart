@@ -208,17 +208,18 @@ final class HomericLinkWords extends HomericWritingFeature {
 
     // The end first, so the start's offsets hold when both are one block.
     final joined = lastAfter == first
-        ? _sharedStart(before.blocks[first].text, after.blocks[first].text)
+        ? _keptStart(before, first, transaction, first)
         : null;
-    _mendEnd(transaction, before.blocks[lastBefore], lastAfter, joined: joined);
-    _mendStart(transaction, before.blocks[first], first);
+    _mendEnd(transaction, before, lastBefore, lastAfter, joined: joined);
+    _mendStart(transaction, before, first);
   }
 
-  /// Closes, or takes away, the front half of a link of [source] that block
-  /// [index] still holds.
-  void _mendStart(Transaction tx, Block source, int index) {
+  /// Closes, or takes away, the front half of a link that block [index] of
+  /// [before] had and still holds.
+  void _mendStart(Transaction tx, Document before, int index) {
+    final source = before.blocks[index];
     final now = tx.doc.blocks[index].text;
-    final kept = _sharedStart(source.text, now);
+    final kept = _keptStart(before, index, tx, index);
     for (final m in _links(source)) {
       if (kept <= m.start || kept >= m.end) continue;
       if (HomericWikiLinks.allMatches(now)
@@ -238,13 +239,21 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
   }
 
-  /// Opens, or takes away, the back half of a link of [source] that block
-  /// [index] still holds. When it was joined to another block, [joined] is
-  /// where that one's words end: a link reaching over it is two halves.
-  void _mendEnd(Transaction tx, Block source, int index, {int? joined}) {
+  /// Opens, or takes away, the back half of a link that block [was] of
+  /// [before] had and block [index] still holds. When it was joined to
+  /// another block, [joined] is where that one's words end: a link reaching
+  /// over it is two halves.
+  void _mendEnd(
+    Transaction tx,
+    Document before,
+    int was,
+    int index, {
+    int? joined,
+  }) {
+    final source = before.blocks[was];
     final now = tx.doc.blocks[index].text;
     final text = source.text;
-    final kept = _sharedEnd(text, now);
+    final kept = _keptEnd(before, was, tx, index);
     // From an offset in [source] to the same place in the block now.
     final shift = now.length - text.length;
     final from = text.length - kept;
@@ -269,6 +278,53 @@ final class HomericLinkWords extends HomericWritingFeature {
       }
       return;
     }
+  }
+
+  /// How many characters at the start of block [was] of [before] still
+  /// start block [index].
+  static int _keptStart(Document before, int was, Transaction tx, int index) {
+    final a = before.blocks[was].text;
+    final shared = _sharedStart(a, tx.doc.blocks[index].text);
+    final survives = _survival(before, was, tx, index);
+    if (survives == null) return shared;
+    var n = 0;
+    while (n < shared && survives(n, n)) {
+      n++;
+    }
+    return n;
+  }
+
+  /// How many characters at the end of block [was] of [before] still end
+  /// block [index].
+  static int _keptEnd(Document before, int was, Transaction tx, int index) {
+    final a = before.blocks[was].text;
+    final b = tx.doc.blocks[index].text;
+    final shared = _sharedEnd(a, b);
+    final survives = _survival(before, was, tx, index);
+    if (survives == null) return shared;
+    var n = 0;
+    while (n < shared && survives(a.length - 1 - n, b.length - 1 - n)) {
+      n++;
+    }
+    return n;
+  }
+
+  /// Whether the character at an offset of block [was] is the very one now at
+  /// an offset of block [index], not another that reads the same: letters
+  /// that repeat on both sides of a cut would else move into the wrong link.
+  /// Null when [tx] did not start from [before], so can't say.
+  static bool Function(int from, int to)? _survival(
+    Document before,
+    int was,
+    Transaction tx,
+    int index,
+  ) {
+    if (!identical(tx.before, before)) return null;
+    final from = before.positionAt(was, 0);
+    final to = tx.doc.positionAt(index, 0);
+    return (a, b) =>
+        tx.mapping.map(from + a, assoc: 1) == to + b &&
+        tx.mapping.map(from + a + 1, assoc: -1) == to + b + 1;
   }
 
   static int _sharedStart(String a, String b) {

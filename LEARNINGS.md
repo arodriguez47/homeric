@@ -1770,3 +1770,11 @@ The shared checks live in `test/editing/keyboard_navigation_test.dart`, `test/re
 A second-line spacer can force the very break a later layout is trying to measure. In Tayar a Library card widened in small steps kept the break from its narrowest width. Shape the opening once with only the first indent, count the real width of inline markers, and reuse a break only while the measure, face and opening still agree. Keep an opening quote inside the clipped viewport when the text has no margin.
 
 Test the same mounted paragraph across several widths, a same-length edit that changes glyph widths, and a fresh paragraph at the destination width. Check where the first glyph of line two paints on the first frame and after layout settles. Tayar's `test/drop_cap_reflow_test.dart` covers those cases.
+
+## Engineer — 2026-12-31 — Mend a hidden pair after the break, not before it
+
+A link that shows only its words hides a target the writer never sees, so no key may cut it open. Return was the awkward one: list markers, quotes and indents each claim the break in their own interceptor, and a link feature that also claimed it would drop their work. A document normalizer runs after whichever of them handled the key and joins the same undo step. It compares the first and last changed blocks with their source, closes the half before the break and removes the leftover `]]` after it. The same comparison covers a selection deleted across blocks.
+
+Folded delimiters that a caret may open (`==`) and source that it may not (a link's target) need different hide specs. The first is revealed by touching it. The second is `MarkdownMarkHideSpec.sealed`, which only source mode shows. Put the caret on every offset in the block and check that the visible text never changes.
+
+The checks live in `test/writing/link_words_test.dart` and `test/editing/keyboard_navigation_test.dart`.

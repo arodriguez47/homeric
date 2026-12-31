@@ -30,6 +30,7 @@ import '../transform/transaction.dart';
 import '../transform/builders.dart';
 import 'note_marks.dart';
 import 'syntax_decorations.dart';
+import 'wiki_links.dart';
 import 'writing_feature.dart';
 
 /// One typed mark's two delimiters in a block, as `[start, end)` offsets:
@@ -140,7 +141,18 @@ List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
       );
     }
   }
-  return pairs;
+  return [...pairs, ..._linkPairs(syntax, block)];
+}
+
+/// The `[[target|` and `]]` of each link that shows only its words
+/// ([HomericSyntax.linkWordsOnly]).
+Iterable<HomericMarkPair> _linkPairs(HomericSyntax syntax, Block block) sync* {
+  if (!syntax.wikiLinks || !syntax.linkWordsOnly) return;
+  for (final m in HomericWikiLinks.allMatches(block.text)) {
+    if (m.hasLabel) {
+      yield HomericMarkPair(m.start, m.labelStart, m.labelEnd, m.end);
+    }
+  }
 }
 
 /// Only the pairs actually folded in live preview at [caret]. Use the
@@ -192,18 +204,26 @@ List<HomericMarkPair> homericFoldedMarkPairs(
       (from, to)) {
     return null;
   }
-  final pairs = homericMarkPairs(syntax, block);
-  if (pairs.isEmpty) return null;
+  final all = homericMarkPairs(syntax, block);
+  if (all.isEmpty) return null;
   final hides = [
     for (final d in syntax.decorationsFor(block, caret: revealCaret))
-      if (d.kind == DecorationKind.replace &&
-          d.spec == MarkdownMarkHideSpec.instance &&
-          // The editor shows a hidden range with the caret in it.
-          !(caret >= d.start && caret < d.end))
+      if (isSealedMarkHideDecoration(d) ||
+          d.kind == DecorationKind.replace &&
+              d.spec == MarkdownMarkHideSpec.instance &&
+              // The editor shows a hidden range with the caret in it.
+              !(caret >= d.start && caret < d.end))
         (d.start, d.end),
   ];
   bool folded(int start, int end) =>
       hides.any((h) => h.$1 <= start && end <= h.$2);
+  // A link that shows as typed is plain text to a key.
+  final links = _linkPairs(syntax, block).toSet();
+  final pairs = [
+    for (final p in all)
+      if (!links.contains(p) || folded(p.openStart, p.openEnd)) p,
+  ];
+  if (pairs.isEmpty) return null;
 
   // The delimiter (and its pair) a character at [offset] belongs to.
   (HomericMarkPair, bool)? delimiterAt(int offset) {
@@ -229,6 +249,9 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   // Folded delimiters are stepped over: the letter past them goes.
   var at = forward ? from : to;
   var stepped = false;
+  // The caret crosses a link's edge with the key, so what is typed next goes
+  // where the letter was: in the words, or out of them.
+  var crossedLink = false;
   while (true) {
     final next = delimiterAt(forward ? at : at - 1);
     if (next == null || !next.$2) break;
@@ -238,6 +261,7 @@ List<HomericMarkPair> homericFoldedMarkPairs(
         ? (inOpen ? p.openEnd : p.closeEnd)
         : (inOpen ? p.openStart : p.closeStart);
     stepped = true;
+    crossedLink = crossedLink || links.contains(p);
   }
   if (!stepped) {
     return _emptying(pairs, (from, to), caret);
@@ -260,7 +284,9 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   final width = letter.$2 - letter.$1;
   return (
     ranges: [letter],
-    caret: forward ? caret : caret - width,
+    caret: crossedLink
+        ? (forward ? at : at - width)
+        : (forward ? caret : caret - width),
   );
 }
 

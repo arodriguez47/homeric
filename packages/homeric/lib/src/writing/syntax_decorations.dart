@@ -141,6 +141,7 @@ final class HomericSyntax {
   const HomericSyntax({
     this.markdown = true,
     this.wikiLinks = true,
+    this.linkWordsOnly = false,
     this.tags = true,
     this.checklists = true,
     this.dividers = true,
@@ -182,6 +183,14 @@ final class HomericSyntax {
 
   /// `[[links]]`, folded to a slot ([HomericWikiLinkSpec]).
   final bool wikiLinks;
+
+  /// A `[[target|words]]` link shows only its words, also with the caret in
+  /// it: the words are edited in place, and the target shows in source mode
+  /// alone. A link without words of its own still opens as typed, as its
+  /// target is all there is to edit. Pair with `HomericLinkWords`, which
+  /// keeps typing from breaking the brackets no one sees. Off, a link
+  /// holding the caret shows its whole source.
+  final bool linkWordsOnly;
 
   /// Inline `#tags`.
   final bool tags;
@@ -395,7 +404,12 @@ final class HomericSyntax {
           markdown: markdown,
           strike: strike,
         ),
-      if (wikiLinks) ..._wikiLinkMarkDecorations(block, caret: caret),
+      if (wikiLinks)
+        ..._wikiLinkMarkDecorations(
+          block,
+          caret: caret,
+          wordsOnly: linkWordsOnly,
+        ),
       if (tags) ..._tagMarkDecorations(block),
       if (checklists)
         ..._checklistDecorations(
@@ -1553,15 +1567,26 @@ class HomericWikiLinkSpec {
 }
 
 /// `[[Note]]` / `[[Note|label]]` — hide the source, show a slot for the
-/// host's link.
-Iterable<Decoration> _wikiLinkMarkDecorations(Block block, {int? caret}) sync* {
+/// host's link. With [wordsOnly], a labelled link's target and brackets stay
+/// hidden while the caret is in its words.
+Iterable<Decoration> _wikiLinkMarkDecorations(
+  Block block, {
+  int? caret,
+  bool wordsOnly = false,
+}) sync* {
   final text = block.text;
   for (final m in HomericWikiLinks.allMatches(text)) {
-    final hasLabel = m.labelStart != m.start + 2;
+    final hasLabel = m.hasLabel;
+    final sealed = wordsOnly && hasLabel;
+    final hide =
+        sealed ? markdownSealedHideReplacement : markdownMarkHideReplacement;
     // Right after it counts too, so the caret can step back into it.
     if (caret != null && caret > m.start && caret <= m.end) {
       // Being edited: the source shows, the target quieter than the words.
-      if (hasLabel) {
+      if (sealed) {
+        yield hide(block.id, m.start, m.labelStart);
+        yield hide(block.id, m.labelEnd, m.end);
+      } else if (hasLabel) {
         yield Decoration.inline(
           block.id,
           m.start + 2,
@@ -1577,9 +1602,9 @@ Iterable<Decoration> _wikiLinkMarkDecorations(Block block, {int? caret}) sync* {
       );
       continue;
     }
-    yield markdownMarkHideReplacement(block.id, m.start, m.labelStart);
+    yield hide(block.id, m.start, m.labelStart);
     yield markdownMarkHideReplacement(block.id, m.labelStart, m.labelEnd);
-    yield markdownMarkHideReplacement(block.id, m.labelEnd, m.end);
+    yield hide(block.id, m.labelEnd, m.end);
     yield Decoration.widget(
       block.id,
       m.labelStart,

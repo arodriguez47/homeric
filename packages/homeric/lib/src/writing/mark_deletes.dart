@@ -98,7 +98,14 @@ final class HomericMarkPair {
 /// The paired marks [syntax] folds in [block]: `**bold**`, `*italic*`,
 /// `` `code` ``, `==highlight==` with [HomericSyntax.markdown], and the
 /// writing layer's `++asides++`, `~~strikes~~` and `{{annotations}}`.
-List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
+///
+/// With [HomericSyntax.linkWordsOnly], a labelled `[[link]]`'s source around
+/// its words is a pair too, but for the link at [openLinkAt].
+List<HomericMarkPair> homericMarkPairs(
+  HomericSyntax syntax,
+  Block block, {
+  int? openLinkAt,
+}) {
   final text = block.text;
   final pairs = <HomericMarkPair>[];
   void delimited(RegExp pattern, int width) {
@@ -141,15 +148,16 @@ List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
       );
     }
   }
-  return [...pairs, ..._linkPairs(syntax, block)];
+  return [...pairs, ..._linkPairs(syntax, block, openLinkAt)];
 }
 
 /// The `[[target|` and `]]` of each link that shows only its words
 /// ([HomericSyntax.linkWordsOnly]).
-Iterable<HomericMarkPair> _linkPairs(HomericSyntax syntax, Block block) sync* {
+Iterable<HomericMarkPair> _linkPairs(
+    HomericSyntax syntax, Block block, int? openAt) sync* {
   if (!syntax.wikiLinks || !syntax.linkWordsOnly) return;
   for (final m in HomericWikiLinks.allMatches(block.text)) {
-    if (m.hasLabel) {
+    if (m.hasLabel && m.start != openAt) {
       yield HomericMarkPair(m.start, m.labelStart, m.labelEnd, m.end);
     }
   }
@@ -162,11 +170,16 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   HomericSyntax syntax,
   Block block, {
   int? caret,
+  int? openLinkAt,
 }) {
-  final pairs = homericMarkPairs(syntax, block);
+  final pairs = homericMarkPairs(syntax, block, openLinkAt: openLinkAt);
   if (pairs.isEmpty) return pairs;
   final folded = {
-    for (final d in syntax.decorationsFor(block, caret: caret))
+    for (final d in syntax.decorationsFor(
+      block,
+      caret: caret,
+      openLinkAt: openLinkAt,
+    ))
       if (isMarkdownMarkHideDecoration(d)) (d.start, d.end),
   };
   return [
@@ -193,6 +206,7 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   required int caret,
   required (int, int) deleted,
   int? revealCaret,
+  int? openLinkAt,
 }) {
   final text = block.text;
   final (from, to) = deleted;
@@ -204,10 +218,14 @@ List<HomericMarkPair> homericFoldedMarkPairs(
       (from, to)) {
     return null;
   }
-  final all = homericMarkPairs(syntax, block);
+  final all = homericMarkPairs(syntax, block, openLinkAt: openLinkAt);
   if (all.isEmpty) return null;
   final hides = [
-    for (final d in syntax.decorationsFor(block, caret: revealCaret))
+    for (final d in syntax.decorationsFor(
+      block,
+      caret: revealCaret,
+      openLinkAt: openLinkAt,
+    ))
       if (isSealedMarkHideDecoration(d) ||
           d.kind == DecorationKind.replace &&
               d.spec == MarkdownMarkHideSpec.instance &&
@@ -218,7 +236,7 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   bool folded(int start, int end) =>
       hides.any((h) => h.$1 <= start && end <= h.$2);
   // A link that shows as typed is plain text to a key.
-  final links = _linkPairs(syntax, block).toSet();
+  final links = _linkPairs(syntax, block, openLinkAt).toSet();
   final pairs = [
     for (final p in all)
       if (!links.contains(p) || folded(p.openStart, p.openEnd)) p,
@@ -381,6 +399,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
     this.revealCaret,
     this.noteMarkers,
     this.isActive,
+    this.openLinkAt,
   });
 
   /// The host's syntax.
@@ -394,6 +413,10 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   /// The host's reveal caret in a block, which may differ from the
   /// selection while a mark stays drawn.
   final int? Function(String blockId)? revealCaret;
+
+  /// Where in a block a link's target is being typed, as in
+  /// [HomericSyntax.decorationsFor].
+  final int? Function(String blockId)? openLinkAt;
 
   /// Whether annotations have inline markers, as in
   /// [HomericSyntax.decorationsFor]. Defaults to true.
@@ -520,9 +543,13 @@ final class HomericMarkDeletes extends HomericWritingFeature {
 
     // Work inside out. Closing an empty inner mark may also empty its
     // parent, as when all the words in a bold annotation are deleted.
-    final pairs = homericFoldedMarkPairs(syntax, block, caret: caret)
-      ..sort((a, b) =>
-          (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
+    final pairs = homericFoldedMarkPairs(
+      syntax,
+      block,
+      caret: caret,
+      openLinkAt: openLinkAt?.call(block.id),
+    )..sort((a, b) =>
+        (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
     for (final pair in pairs) {
       if (to <= pair.openStart || from >= pair.closeEnd) continue;
       // An aside or strike cannot start or end with whitespace. Keep
@@ -711,6 +738,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
       caret: head.offset,
       deleted: (edit.start, edit.end),
       revealCaret: revealCaret == null ? head.offset : revealCaret!(block.id),
+      openLinkAt: openLinkAt?.call(block.id),
     );
     if (plan == null) return null;
     final index = head.blockIndex;

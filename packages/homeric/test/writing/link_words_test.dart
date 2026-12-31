@@ -13,6 +13,7 @@ void main() {
     String marked, {
     HomericSyntax using = syntax,
     bool Function()? active,
+    int? Function(String)? openAt,
   }) {
     final marks = <(int, int)>[];
     final blocks = <Block>[];
@@ -34,9 +35,9 @@ void main() {
     );
     addTearDown(controller.dispose);
     for (final feature in [
-      HomericLinkWords(syntax: using, isActive: active),
+      HomericLinkWords(syntax: using, isActive: active, openLinkAt: openAt),
       const HomericQuoteContinuation(),
-      HomericMarkDeletes(syntax: using, isActive: active),
+      HomericMarkDeletes(syntax: using, isActive: active, openLinkAt: openAt),
     ]) {
       addTearDown(feature.installOn(controller));
     }
@@ -130,6 +131,22 @@ void main() {
       c.replaceSelection(' ');
       expect(shown(c), '[[id|lamp ^]]');
     });
+  });
+
+  test('a link whose target is being typed is left as typed', () {
+    final c = editor('a [[g^|atlas]]', openAt: (_) => 2);
+    final block = c.document.blocks.single;
+    expect(
+      syntax
+          .decorationsFor(block, caret: 5, openLinkAt: 2)
+          .where(isSealedMarkHideDecoration),
+      isEmpty,
+    );
+    c.replaceSelection('r');
+    expect(shown(c), 'a [[gr^|atlas]]');
+    key(c);
+    key(c);
+    expect(shown(c), 'a [[^|atlas]]');
   });
 
   group('Backspace and Delete', () {

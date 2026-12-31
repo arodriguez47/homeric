@@ -268,6 +268,10 @@ final class HomericSyntax {
   /// whatever the caret, and what live preview would fold carries a
   /// [HomericSourceMarkSpec] for the host to set apart ([asSource]).
   ///
+  /// With [linkWordsOnly], [openLinkAt] is the offset of the `[[` of a link
+  /// whose target is still being typed (`[[query|words]]`, as a wrap leaves
+  /// it): that one shows as typed until it is done.
+  ///
   /// [alternativeMarks] puts a [HomericAlternativeSpec] slot after a
   /// sentence with other versions; off, a reading view shows only the
   /// chosen sentence, with no sign of the rest.
@@ -279,6 +283,7 @@ final class HomericSyntax {
     HomericDropCapLayout? dropCap,
     HomericIndentFilter? indentFilter,
     Set<String> indentTypes = HomericBlockIndent.defaultTypes,
+    int? openLinkAt,
     bool source = false,
   }) {
     if (source) {
@@ -314,6 +319,7 @@ final class HomericSyntax {
       hangs: true,
       indentFilter: indentFilter,
       indentTypes: indentTypes,
+      openLinkAt: openLinkAt,
     );
   }
 
@@ -354,6 +360,7 @@ final class HomericSyntax {
     bool masksFolds = true,
     HomericIndentFilter? indentFilter,
     required Set<String> indentTypes,
+    int? openLinkAt,
   }) {
     // `---` alone: a divider in place of its source, which shows with the
     // caret on the line.
@@ -409,6 +416,7 @@ final class HomericSyntax {
           block,
           caret: caret,
           wordsOnly: linkWordsOnly,
+          openAt: openLinkAt,
         ),
       if (tags) ..._tagMarkDecorations(block),
       if (checklists)
@@ -1568,16 +1576,17 @@ class HomericWikiLinkSpec {
 
 /// `[[Note]]` / `[[Note|label]]` — hide the source, show a slot for the
 /// host's link. With [wordsOnly], a labelled link's target and brackets stay
-/// hidden while the caret is in its words.
+/// hidden while the caret is in its words, but for the link at [openAt].
 Iterable<Decoration> _wikiLinkMarkDecorations(
   Block block, {
   int? caret,
   bool wordsOnly = false,
+  int? openAt,
 }) sync* {
   final text = block.text;
   for (final m in HomericWikiLinks.allMatches(text)) {
     final hasLabel = m.hasLabel;
-    final sealed = wordsOnly && hasLabel;
+    final sealed = wordsOnly && hasLabel && m.start != openAt;
     final hide =
         sealed ? markdownSealedHideReplacement : markdownMarkHideReplacement;
     // Right after it counts too, so the caret can step back into it.

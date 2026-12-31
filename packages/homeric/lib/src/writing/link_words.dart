@@ -28,15 +28,22 @@ import 'wiki_links.dart';
 import 'writing_feature.dart';
 
 /// The links in [block] that show only their words, whatever the caret:
-/// those with words of their own.
+/// those with words of their own, but for the one at [openLinkAt], whose
+/// target is being typed.
 List<HomericWikiLinkMatch> homericWordsOnlyLinks(
   HomericSyntax syntax,
-  Block block,
-) {
+  Block block, {
+  int? openLinkAt,
+}) {
   if (!syntax.wikiLinks || !syntax.linkWordsOnly) return const [];
   if (block.type == 'code' || !block.text.contains('[[')) return const [];
   final folded = {
-    for (final pair in homericFoldedMarkPairs(syntax, block)) pair.openEnd,
+    for (final pair in homericFoldedMarkPairs(
+      syntax,
+      block,
+      openLinkAt: openLinkAt,
+    ))
+      pair.openEnd,
   };
   return [
     for (final m in HomericWikiLinks.allMatches(block.text))
@@ -51,7 +58,11 @@ List<HomericWikiLinkMatch> homericWordsOnlyLinks(
 /// `HomericTypedWraps`, so a `[` never reaches them inside a link.
 final class HomericLinkWords extends HomericWritingFeature {
   /// Link-safe typing for [syntax], which must be the host's.
-  const HomericLinkWords({required this.syntax, this.isActive});
+  const HomericLinkWords({
+    required this.syntax,
+    this.isActive,
+    this.openLinkAt,
+  });
 
   /// The host's syntax.
   final HomericSyntax syntax;
@@ -59,6 +70,16 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// Read before each edit; `false` (source mode) leaves typing as typed.
   /// Null is on.
   final ValueGetter<bool>? isActive;
+
+  /// Where in a block a link's target is being typed (`[[query|words]]`), as
+  /// in [HomericSyntax.decorationsFor]: that link is left alone.
+  final int? Function(String blockId)? openLinkAt;
+
+  List<HomericWikiLinkMatch> _links(Block block) => homericWordsOnlyLinks(
+        syntax,
+        block,
+        openLinkAt: openLinkAt?.call(block.id),
+      );
 
   static final RegExp _brackets = RegExp(r'[\[\]]');
 
@@ -96,9 +117,7 @@ final class HomericLinkWords extends HomericWritingFeature {
     final block = document.blocks[index];
     final edit = edits.single;
     if (edit.text.isEmpty) return ignored;
-    final link = homericWordsOnlyLinks(syntax, block)
-        .where((m) => _within(m, edit))
-        .firstOrNull;
+    final link = _links(block).where((m) => _within(m, edit)).firstOrNull;
     if (link == null) return ignored;
 
     // The hidden source has no places of its own: they are the words' edges.
@@ -200,7 +219,7 @@ final class HomericLinkWords extends HomericWritingFeature {
   void _mendStart(Transaction tx, Block source, int index) {
     final now = tx.doc.blocks[index].text;
     final kept = _sharedStart(source.text, now);
-    for (final m in homericWordsOnlyLinks(syntax, source)) {
+    for (final m in _links(source)) {
       if (kept <= m.start || kept >= m.end) continue;
       if (HomericWikiLinks.allMatches(now)
           .any((link) => link.start == m.start)) {
@@ -229,7 +248,7 @@ final class HomericLinkWords extends HomericWritingFeature {
     // From an offset in [source] to the same place in the block now.
     final shift = now.length - text.length;
     final from = text.length - kept;
-    for (final m in homericWordsOnlyLinks(syntax, source)) {
+    for (final m in _links(source)) {
       if (from <= m.start || from >= m.end) continue;
       if (HomericWikiLinks.allMatches(now).any((link) =>
           link.end == m.end + shift &&

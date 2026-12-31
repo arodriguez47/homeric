@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
 import '../editing/editor_controller.dart';
 import '../model/block.dart';
 import '../model/document.dart';
+import '../model/position.dart';
 import '../transform/builders.dart';
 import '../transform/transaction.dart';
 import 'mark_deletes.dart';
@@ -179,7 +180,8 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// or by a selection reaching over several blocks.
   ///
   /// It runs after the edit, so whatever else a break does (the next list
-  /// marker, a quote's `> `, an indent) is left to the features that do it.
+  /// marker, a quote's `> `, an indent) is left to the features that do it,
+  /// before or after this one.
   void normalize(Document before, Transaction transaction) {
     if (isActive?.call() == false) return;
     final after = transaction.doc;
@@ -208,144 +210,168 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
     // An edit within one block is [intercept]'s and the deletes'.
     if (lastBefore == first && lastAfter == first) return;
-    if (before.blocks[first].id != after.blocks[first].id) return;
 
-    // The end first, so the start's offsets hold when both are one block.
-    final joined = lastAfter == first
-        ? _keptStart(before, first, transaction, first)
-        : null;
-    _mendEnd(transaction, before, lastBefore, lastAfter, joined: joined);
-    _mendStart(transaction, before, first);
+    final place = tracked
+        ? _placeByMapping(before, transaction)
+        : _placeByText(before, after, first, lastBefore, lastAfter);
+    final fronts = <_HalfLink>[];
+    final backs = <_HalfLink>[];
+    for (var i = first; i <= lastBefore; i++) {
+      final block = before.blocks[i];
+      for (final m in _links(block)) {
+        final start = place(i, m.start);
+        final end = place(i, m.end - 1);
+        // Whole, or edited, in one block; or all gone.
+        if (start?.block == end?.block) continue;
+        if (start != null) {
+          var kept = 1;
+          while (place(i, m.start + kept) == start.plus(kept)) {
+            kept++;
+          }
+          fronts.add(_HalfLink(block.text, m, start, m.start + kept));
+        }
+        if (end != null) {
+          var kept = 1;
+          while (place(i, m.end - 1 - kept) == end.plus(-kept)) {
+            kept++;
+          }
+          backs.add(_HalfLink(block.text, m, end, m.end - kept));
+        }
+      }
+    }
+    // The end first, last first: the offsets before it then hold.
+    for (final half in backs.reversed) {
+      _mendBack(transaction, half, fronts);
+    }
+    for (final half in fronts.reversed) {
+      _mendFront(transaction, half);
+    }
   }
 
-  /// Closes, or takes away, the front half of a link that block [index] of
-  /// [before] had and still holds.
-  void _mendStart(Transaction tx, Document before, int index) {
-    final source = before.blocks[index];
-    final now = tx.doc.blocks[index].text;
-    final kept = _keptStart(before, index, tx, index);
-    for (final m in _links(source)) {
-      if (kept <= m.start || kept >= m.end) continue;
-      if (HomericWikiLinks.allMatches(now)
-          .any((link) => link.start == m.start)) {
-        return;
-      }
-      if (kept > m.labelStart) {
-        final missing = kept > m.labelEnd ? m.end - kept : 2;
-        tx.insertText(tx.doc.positionAt(index, kept), ']' * missing);
-      } else {
-        tx.deleteRange(
-          tx.doc.positionAt(index, m.start),
-          tx.doc.positionAt(index, kept),
-        );
-      }
+  /// Closes, or takes away, the front half of a link.
+  static void _mendFront(Transaction tx, _HalfLink half) {
+    final _HalfLink(link: m, :at, :cut) = half;
+    final now = tx.doc.blocks[at.block].text;
+    // What was written over the rest may have closed it again.
+    if (HomericWikiLinks.allMatches(now).any((l) => l.start == at.offset)) {
       return;
     }
+    final end = tx.doc.positionAt(at.block, at.offset + cut - m.start);
+    if (cut > m.labelStart) {
+      tx.insertText(end, ']' * (cut > m.labelEnd ? m.end - cut : 2));
+    } else {
+      tx.deleteRange(tx.doc.positionAt(at.block, at.offset), end);
+    }
   }
 
-  /// Opens, or takes away, the back half of a link that block [was] of
-  /// [before] had and block [index] still holds. When it was joined to
-  /// another block, [joined] is where that one's words end: a link reaching
-  /// over it is two halves.
-  void _mendEnd(
+  /// Opens, or takes away, the back half of a link. One that now reads as
+  /// the end of another's half in [fronts] is no whole link.
+  static void _mendBack(
     Transaction tx,
-    Document before,
-    int was,
-    int index, {
-    int? joined,
-  }) {
-    final source = before.blocks[was];
-    final now = tx.doc.blocks[index].text;
-    final text = source.text;
-    final kept = _keptEnd(before, was, tx, index);
-    // From an offset in [source] to the same place in the block now.
-    final shift = now.length - text.length;
-    final from = text.length - kept;
-    for (final m in _links(source)) {
-      if (from <= m.start || from >= m.end) continue;
-      if (HomericWikiLinks.allMatches(now).any((link) =>
-          link.end == m.end + shift &&
-          (joined == null || joined <= link.start || joined >= link.end))) {
-        return;
-      }
-      if (from > m.labelStart) {
-        final close = from > m.labelEnd ? from : m.labelEnd;
-        tx.deleteRange(
-          tx.doc.positionAt(index, close + shift),
-          tx.doc.positionAt(index, m.end + shift),
-        );
-      } else {
-        tx.insertText(
-          tx.doc.positionAt(index, from + shift),
-          text.substring(m.start, from),
-        );
-      }
-      return;
-    }
-  }
-
-  /// How many characters at the start of block [was] of [before] still
-  /// start block [index].
-  static int _keptStart(Document before, int was, Transaction tx, int index) {
-    final a = before.blocks[was].text;
-    final shared = _sharedStart(a, tx.doc.blocks[index].text);
-    final survives = _survival(before, was, tx, index);
-    if (survives == null) return shared;
-    var n = 0;
-    while (n < shared && survives(n, n)) {
-      n++;
-    }
-    return n;
-  }
-
-  /// How many characters at the end of block [was] of [before] still end
-  /// block [index].
-  static int _keptEnd(Document before, int was, Transaction tx, int index) {
-    final a = before.blocks[was].text;
-    final b = tx.doc.blocks[index].text;
-    final shared = _sharedEnd(a, b);
-    final survives = _survival(before, was, tx, index);
-    if (survives == null) return shared;
-    var n = 0;
-    while (n < shared && survives(a.length - 1 - n, b.length - 1 - n)) {
-      n++;
-    }
-    return n;
-  }
-
-  /// Whether the character at an offset of block [was] is the very one now at
-  /// an offset of block [index], not another that reads the same: letters
-  /// that repeat on both sides of a cut would else move into the wrong link.
-  /// Null when [tx] did not start from [before], so can't say.
-  static bool Function(int from, int to)? _survival(
-    Document before,
-    int was,
-    Transaction tx,
-    int index,
+    _HalfLink half,
+    List<_HalfLink> fronts,
   ) {
-    if (!identical(tx.before, before)) return null;
-    final from = before.positionAt(was, 0);
-    final to = tx.doc.positionAt(index, 0);
-    return (a, b) =>
-        tx.mapping.map(from + a, assoc: 1) == to + b &&
-        tx.mapping.map(from + a + 1, assoc: -1) == to + b + 1;
+    final _HalfLink(:text, link: m, :at, :cut) = half;
+    final now = tx.doc.blocks[at.block].text;
+    if (HomericWikiLinks.allMatches(now).any((l) =>
+        l.end == at.offset + 1 &&
+        !fronts.any((f) => f.at == (block: at.block, offset: l.start)))) {
+      return;
+    }
+    int position(int offset) =>
+        tx.doc.positionAt(at.block, at.offset + 1 - (m.end - offset));
+    if (cut > m.labelStart) {
+      tx.deleteRange(
+        position(cut > m.labelEnd ? cut : m.labelEnd),
+        position(m.end),
+      );
+    } else {
+      tx.insertText(position(cut), text.substring(m.start, cut));
+    }
   }
 
-  static int _sharedStart(String a, String b) {
-    var n = 0;
-    while (n < a.length && n < b.length && a[n] == b[n]) {
-      n++;
-    }
-    return n;
+  /// Where each character of [before] is now, asked of [tx]'s mapping: the
+  /// very one, not another that reads the same. Letters that repeat on both
+  /// sides of a cut would else move into the wrong link.
+  static _PlaceOf _placeByMapping(Document before, Transaction tx) {
+    final after = tx.doc;
+    return (block, offset) {
+      final from = before.positionAt(block, offset);
+      final to = tx.mapping.map(from, assoc: 1);
+      if (tx.mapping.map(from + 1, assoc: -1) != to + 1) return null;
+      final at = after.resolve(to);
+      return at is InlinePosition
+          ? (block: at.blockIndex, offset: at.offset)
+          : null;
+    };
   }
 
-  static int _sharedEnd(String a, String b) {
-    var n = 0;
-    while (n < a.length &&
-        n < b.length &&
-        a[a.length - 1 - n] == b[b.length - 1 - n]) {
-      n++;
+  /// The same read off the texts, for a prepared command, whose transaction
+  /// starts from its result: what begins the first block and what ends the
+  /// last one was there before.
+  static _PlaceOf _placeByText(
+    Document before,
+    Document after,
+    int first,
+    int lastBefore,
+    int lastAfter,
+  ) {
+    int least(int a, int b) => a < b ? a : b;
+    final head = before.blocks[first].text;
+    final tail = before.blocks[lastBefore].text;
+    final headNow = after.blocks[first].text;
+    final tailNow = after.blocks[lastAfter].text;
+    var start = 0;
+    final most = least(head.length, headNow.length);
+    while (start < most && head[start] == headNow[start]) {
+      start++;
     }
-    return n;
+    // One block on either side holds each character once.
+    final room = least(
+      tail.length - (lastBefore == first ? start : 0),
+      tailNow.length - (lastAfter == first ? start : 0),
+    );
+    var end = 0;
+    while (end < room &&
+        tail[tail.length - 1 - end] == tailNow[tailNow.length - 1 - end]) {
+      end++;
+    }
+    return (block, offset) {
+      if (block == first && offset < start) {
+        return (block: first, offset: offset);
+      }
+      if (block == lastBefore && offset >= tail.length - end) {
+        return (
+          block: lastAfter,
+          offset: offset + tailNow.length - tail.length,
+        );
+      }
+      return null;
+    };
   }
+}
+
+/// A character's block and offset in it.
+typedef _Place = ({int block, int offset});
+
+/// Where the character at an offset of a block is now; null if it is gone.
+typedef _PlaceOf = _Place? Function(int block, int offset);
+
+extension on _Place {
+  _Place plus(int by) => (block: block, offset: offset + by);
+}
+
+/// One half of [link], as it was in [text], that an edit cut off from the
+/// other.
+final class _HalfLink {
+  const _HalfLink(this.text, this.link, this.at, this.cut);
+
+  final String text;
+  final HomericWikiLinkMatch link;
+
+  /// Where the link's first character is now, or its last for a back half.
+  final _Place at;
+
+  /// The offset in [text] the half reaches to, or from for a back half.
+  final int cut;
 }

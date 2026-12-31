@@ -14,6 +14,7 @@ void main() {
     HomericSyntax using = syntax,
     bool Function()? active,
     int? Function(String)? openAt,
+    List<HomericWritingFeature> first = const [],
   }) {
     final marks = <(int, int)>[];
     final blocks = <Block>[];
@@ -35,6 +36,7 @@ void main() {
     );
     addTearDown(controller.dispose);
     for (final feature in [
+      ...first,
       HomericLinkWords(syntax: using, isActive: active, openLinkAt: openAt),
       const HomericQuoteContinuation(),
       HomericMarkDeletes(syntax: using, isActive: active, openLinkAt: openAt),
@@ -244,6 +246,20 @@ void main() {
     final c = editor('a [[id|foo^bar]]\nmiddle\n[[ie|baz^qux]] b');
     c.replaceSelectionStructurally('');
     expect(shown(c), 'a [[id|foo]]^qux b');
+  });
+
+  test('a list numbered again before the links are looked at', () {
+    for (final (before, after) in [
+      ('1. [[id|foo^bar]]\n2. next', '1. [[id|foo]]\n2. ^bar\n3. next'),
+      (
+        '1. a\n2. [[id|foo^bar]]\n3. [[ie|next]]',
+        '1. a\n2. [[id|foo]]\n3. ^bar\n4. [[ie|next]]'
+      ),
+    ]) {
+      final c = editor(before, first: [const HomericListNumbering()]);
+      c.insertParagraphBreak();
+      expect(shown(c), after);
+    }
   });
 
   group('letters that repeat over the cut stay in their own link:', () {

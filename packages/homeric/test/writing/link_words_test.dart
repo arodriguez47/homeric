@@ -318,11 +318,17 @@ void main() {
       ('[[id|la^mp]] b', '[', '[[id|la^mp]] b'),
       ('[[id|la^mp]] b', 'x]y', '[[id|laxy^mp]] b'),
       ('[[id|lamp^]] b', 'x[y', '[[id|lampx]][y^ b'),
-      ('[[id|^lamp]] b', '[', '[[id|^lamp]] b'),
+      ('[[id|^lamp]] b', '[', '[[[id|^lamp]] b'),
+      ('[[id|^lamp]] b', ' ', ' [[id|^lamp]] b'),
+      ('[[id|lamp^]]', ' ', '[[id|lamp]] ^'),
+      ('[[id|lamp^]] b', 's ', '[[id|lamps]] ^ b'),
+      ('[[id|la^mp]] b', ' ', '[[id|la ^mp]] b'),
+      ('[[id|^lamp^]] b', ' ', ' ^ b'),
       ('[[id|^lamp^]] b', '[', '[^ b'),
     ]) {
-      // Committed by a last edit, by the same value again, or by a blur.
-      for (final end in ['edit', 'value', 'blur']) {
+      // Committed by a last edit, the same value again, a blur, a tap, or
+      // the editor going read-only.
+      for (final end in ['edit', 'value', 'blur', 'tap', 'readOnly']) {
         final c = editor(before);
         final start = c.document;
         final id = c.document.blocks.single.id;
@@ -343,6 +349,11 @@ void main() {
           put(from, last, typed);
           if (end == 'blur') {
             c.interruptComposition(CompositionInterruption.blur);
+          } else if (end == 'tap') {
+            c.relocateSelection(c.selection!);
+          } else if (end == 'readOnly') {
+            c.setReadOnly(true);
+            c.setReadOnly(false);
           } else {
             c.applyBlockEditBatch(
               blockId: id,
@@ -357,6 +368,27 @@ void main() {
         expect(c.document, start, reason: '$before, $typed, by $end');
       }
     }
+  });
+
+  test('an edit in another block tidies what was composed before it', () {
+    final c = editor('[[id|la^mp]]\nnext');
+    c.applyBlockEditBatch(
+      blockId: 'b0',
+      edits: const [CanonicalTextEdit(7, 7, '[')],
+      selection: const BlockTextSelection.collapsed(8),
+      composing: const BlockTextRange(7, 8),
+    );
+    expect(
+      c.applyBlockEditBatch(
+        blockId: 'b1',
+        edits: const [CanonicalTextEdit(4, 4, '!')],
+        selection: const BlockTextSelection.collapsed(5),
+      ),
+      isTrue,
+    );
+    expect(shown(c), '[[id|lamp]]\nnext!^');
+    c.undo();
+    expect(c.document.blocks.map((b) => b.text), ['[[id|lamp]]', 'next']);
   });
 
   test('syntaxes that show links otherwise are not equal', () {

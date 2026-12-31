@@ -253,9 +253,9 @@ final class HomericLinkWords extends HomericWritingFeature {
   }
 
   /// Mends the link one block's edit wrote in: a line break (a soft-broken
-  /// quote's Return) leaves the link before it, a bracket (from an input
-  /// method) goes, or closes the link when at its end, and a link left with
-  /// no words becomes what was written.
+  /// quote's Return) leaves the link before it, and what an input method
+  /// commits is put as [intercept] puts typing: spaces and brackets at an
+  /// edge outside, brackets elsewhere out, a link left with no words undone.
   void _mendWritten(Document before, Transaction tx) {
     if (before.blockCount != tx.doc.blockCount) return;
     var index = 0;
@@ -306,17 +306,29 @@ final class HomericLinkWords extends HomericWritingFeature {
       return;
     }
     if (at < link.labelStart || to > link.labelEnd) return;
-    final first = written.indexOf(_brackets);
     final wordsEnd = link.labelEnd + shift;
-    if (now.substring(link.labelStart, wordsEnd).replaceAll(_brackets, '') ==
-        '') {
+    final words = now.substring(link.labelStart, wordsEnd);
+    if (words.replaceAll(_brackets, '').trim().isEmpty) {
       delete(wordsEnd, link.end + shift);
       delete(link.start, link.labelStart);
-    } else if (first >= 0 &&
-        to == link.labelEnd &&
-        at + first > link.labelStart) {
+      return;
+    }
+    if (at == link.labelStart &&
+        to == at &&
+        written.replaceAll(_brackets, '').trim().isEmpty) {
+      // At the front edge: before the link.
+      insert(end, text.substring(link.start, at));
+      delete(link.start, at);
+      return;
+    }
+    // At the back edge the link ends before a bracket, or spaces last.
+    final bracket = written.indexOf(_brackets);
+    final cut = bracket >= 0 ? bracket : written.trimRight().length;
+    if (to == link.labelEnd &&
+        cut < written.length &&
+        at + cut > link.labelStart) {
       delete(wordsEnd, link.end + shift);
-      insert(at + first, ']]');
+      insert(at + cut, ']]');
     } else {
       for (final m in _brackets.allMatches(written).toList().reversed) {
         delete(at + m.start, at + m.end);

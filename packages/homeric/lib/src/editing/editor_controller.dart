@@ -841,7 +841,10 @@ class HomericEditorController extends ChangeNotifier {
   /// existing single history unit before input is disabled.
   bool setReadOnly(bool value) {
     if (_mutationUnavailable || _readOnly == value) return false;
-    if (value) _finishComposition(notify: false);
+    if (value) {
+      _tidyComposition();
+      _finishComposition(notify: false);
+    }
     _readOnly = value;
     _notifyTransition();
     return true;
@@ -911,6 +914,9 @@ class HomericEditorController extends ChangeNotifier {
     if (_mutationUnavailable || !_isValidSelection(_document, value)) {
       return false;
     }
+    // The place asked for moves along with what the commit tidies.
+    final tidy = _tidyComposition();
+    if (tidy != null) value = value.map(tidy);
     final compositionChanged = _finishComposition(notify: false);
     final wasNavigating = _navigationOrigin != null;
     _navigationOrigin = null;
@@ -1495,6 +1501,10 @@ class HomericEditorController extends ChangeNotifier {
       if (interception != null) return interception;
     }
 
+    // An edit elsewhere commits the open composition, so it is tidied first.
+    if (_compositionStart != null && activeBlockId != blockId) {
+      _tidyComposition();
+    }
     final tx = Transaction(_document);
     final revealTargets = <CanonicalEditTarget>[];
     try {
@@ -1531,7 +1541,11 @@ class HomericEditorController extends ChangeNotifier {
       affinity: selection.affinity,
     );
     if (composing == null) {
-      final tidy = _normalize(tx, before: _compositionStart?.document);
+      final elsewhere = activeBlockId != blockId;
+      final tidy = _normalize(
+        tx,
+        before: elsewhere ? null : _compositionStart?.document,
+      );
       if (tidy != null) {
         result = tx.finish();
         nextSelection = nextSelection.map(tidy);
@@ -1938,15 +1952,16 @@ class HomericEditorController extends ChangeNotifier {
   }
 
   /// Runs the normalizers over what the open composition wrote, as part of
-  /// it, before it ends without an edit of its own.
-  void _tidyComposition() {
+  /// it, before it ends without an edit of its own. Returns the mapping of
+  /// what they changed, or null.
+  Mapping? _tidyComposition() {
     final start = _compositionStart;
     final selection = _selection;
-    if (start == null || !_compositionDidEdit || _readOnly) return;
+    if (start == null || !_compositionDidEdit || _readOnly) return null;
     final before = _document;
     final tx = Transaction(before);
     final tidy = _normalize(tx, before: start.document);
-    if (tidy == null) return;
+    if (tidy == null) return null;
     final result = tx.finish();
     if (!_allowsMutation(
       origin: HomericCommitOrigin.textInput,
@@ -1954,7 +1969,7 @@ class HomericEditorController extends ChangeNotifier {
       after: result.doc,
       changes: result.changes,
     )) {
-      return;
+      return null;
     }
     _document = result.doc;
     _decorations = _decorations.map(result.mapping, result.changes);
@@ -1970,6 +1985,7 @@ class HomericEditorController extends ChangeNotifier {
       committedChanges: result.changes,
       committedOrigin: HomericCommitOrigin.textInput,
     );
+    return tidy;
   }
 
   /// Restores the exact state before the latest committed edit group.

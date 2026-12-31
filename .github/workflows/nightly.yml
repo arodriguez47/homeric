@@ -1,0 +1,38 @@
+name: Nightly tests
+
+on:
+  schedule:
+    - cron: '57 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Check for changes since the last successful night
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      previous: ${{ steps.last.outputs.sha }}
+    steps:
+      - id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A missed night or a failed suite must not hide an untested commit.
+          if ! sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?event=schedule&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""'); then
+            echo "::warning::Could not read nightly history. Running the full suite."
+            sha=""
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$sha" == "$GITHUB_SHA" ]]; then
+            echo "Skipping tests. The last successful nightly run covered $sha." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  tests:
+    needs: changes
+    if: needs.changes.outputs.previous != github.sha
+    uses: ./.github/workflows/ci.yaml

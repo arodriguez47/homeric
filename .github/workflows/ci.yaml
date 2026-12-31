@@ -1,11 +1,12 @@
-name: ci
+name: Homeric checks
 
-# Runs only when a release tag is pushed (tag a main commit, e.g.
-# `git tag v1.2.0 && git push origin v1.2.0`), or by hand from the Actions tab.
-# PRs and pushes to main no longer start a run.
+# Nightly tests, release tags and manual runs all use the same full suite.
 on:
+  pull_request:
+    branches: [main]
   push:
     tags: ['v*']
+  workflow_call:
   workflow_dispatch:
 
 # Checkout needs no write access.
@@ -14,32 +15,46 @@ permissions:
 
 jobs:
   analyze-and-test:
-    runs-on: macos-14
-    timeout-minutes: 30
+    name: ${{ github.event_name == 'pull_request' && 'Analyze' || 'Analyze + test' }}
+    concurrency:
+      group: homeric-ci-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # The two render golden tests only run on macOS.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 15 || 60 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: '3.47.2'
+          cache: true
 
+      # The workspace scripts invoke "melos exec" from PATH.
       - name: Activate Melos
-        run: dart pub global activate melos
+        run: |
+          dart pub global activate melos 6.3.3
+          echo "${PUB_CACHE:-$HOME/.pub-cache}/bin" >> "$GITHUB_PATH"
 
       - name: Bootstrap
         run: melos bootstrap
 
       - name: Format check
+        if: github.event_name != 'pull_request'
         run: melos run format-check
 
       - name: Analyze
         run: melos run analyze
 
       - name: Test
+        if: github.event_name != 'pull_request'
         run: melos run test
 
       - name: Check keyboard navigation and selection in Chrome
+        if: github.event_name != 'pull_request'
         working-directory: packages/homeric
         run: >-
           flutter test --no-pub --platform chrome

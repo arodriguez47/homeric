@@ -165,8 +165,11 @@ typedef HomericCommandInterceptor = HomericCommandInterception Function(
 ///
 /// Appended steps join the edit: one undo step, one committed change, and
 /// the selection maps through them. Normalizers run for typed text,
-/// structural edits and external transactions, never for undo, redo, an
-/// open composition or a prepared command. Keep them small and text-only:
+/// structural edits and external transactions, and once a composition is
+/// committed, over all it wrote ([before] is then the document it began
+/// from, not [Transaction.before], and
+/// [HomericEditorController.normalizedMapping] leads from it); never for
+/// undo, redo or while a composition is open. Keep them small and text-only:
 /// renumbering a list, not restructuring the document. Use
 /// [Transaction.maybeStep] so a misfit skips rather than throws.
 typedef HomericDocumentNormalizer = void Function(
@@ -788,19 +791,36 @@ class HomericEditorController extends ChangeNotifier {
     };
   }
 
+  /// While a [HomericDocumentNormalizer] runs: how the whole edit, a
+  /// composition from its start, moved positions of its `before` document to
+  /// the transaction's document as the normalizer got it. Null otherwise.
+  Mapping? get normalizedMapping => _normalizedMapping;
+  Mapping? _normalizedMapping;
+
   /// Runs the normalizers over [transaction]; returns the mapping of the
   /// steps they appended, or null when they appended none.
-  Mapping? _normalize(Transaction transaction, {Document? before}) {
+  ///
+  /// [since] leads from [before] to where [transaction] starts.
+  Mapping? _normalize(
+    Transaction transaction, {
+    Document? before,
+    Mapping? since,
+  }) {
     if (_normalizers.isEmpty) return null;
     if (before == null && !transaction.docChanged) return null;
     final mark = transaction.steps.length;
     for (final normalizer in List<HomericDocumentNormalizer>.of(_normalizers)) {
+      _normalizedMapping = Mapping();
+      if (since != null) _normalizedMapping!.appendMapping(since);
+      _normalizedMapping!.appendMapping(transaction.mapping);
       try {
         normalizer(before ?? transaction.before, transaction);
       } on StepFailedError {
         // A misfit leaves the steps that did apply; each is valid alone.
       } on ArgumentError {
         // Same: a builder refused a position.
+      } finally {
+        _normalizedMapping = null;
       }
     }
     if (transaction.steps.length == mark) return null;
@@ -839,7 +859,10 @@ class HomericEditorController extends ChangeNotifier {
   /// existing single history unit before input is disabled.
   bool setReadOnly(bool value) {
     if (_mutationUnavailable || _readOnly == value) return false;
-    if (value) _finishComposition(notify: false);
+    if (value) {
+      _tidyComposition();
+      _finishComposition(notify: false);
+    }
     _readOnly = value;
     _notifyTransition();
     return true;
@@ -909,6 +932,9 @@ class HomericEditorController extends ChangeNotifier {
     if (_mutationUnavailable || !_isValidSelection(_document, value)) {
       return false;
     }
+    // The place asked for moves along with what the commit tidies.
+    final tidy = _tidyComposition();
+    if (tidy != null) value = value.map(tidy);
     final compositionChanged = _finishComposition(notify: false);
     final wasNavigating = _navigationOrigin != null;
     _navigationOrigin = null;
@@ -1493,6 +1519,13 @@ class HomericEditorController extends ChangeNotifier {
       if (interception != null) return interception;
     }
 
+    // An edit elsewhere commits the open composition. What that tidies stays
+    // committed even if this edit is then refused.
+    if (_compositionStart != null &&
+        activeBlockId != blockId &&
+        _tidyComposition() != null) {
+      _finishComposition(notify: true);
+    }
     final tx = Transaction(_document);
     final revealTargets = <CanonicalEditTarget>[];
     try {
@@ -1528,8 +1561,13 @@ class HomericEditorController extends ChangeNotifier {
       head: result.doc.positionAt(finalIndex, selection.head),
       affinity: selection.affinity,
     );
-    if (composing == null && _compositionStart == null) {
-      final tidy = _normalize(tx);
+    if (composing == null) {
+      final elsewhere = activeBlockId != blockId;
+      final tidy = _normalize(
+        tx,
+        before: elsewhere ? null : _compositionStart?.document,
+        since: elsewhere ? null : _compositionMapping,
+      );
       if (tidy != null) {
         result = tx.finish();
         nextSelection = nextSelection.map(tidy);
@@ -1691,7 +1729,11 @@ class HomericEditorController extends ChangeNotifier {
     if (command.composing == null &&
         _isValidSelection(finalDocument, finalSelection)) {
       final tidy = Transaction(finalDocument);
-      final tidyMapping = _normalize(tidy, before: _document);
+      final tidyMapping = _normalize(
+        tidy,
+        before: _document,
+        since: _mappingForStages(results, 0, results.length),
+      );
       if (tidyMapping != null) {
         results.add(_HomericPreparedStage.freeze(tidy));
         finalDocument = results.last.after;
@@ -1928,7 +1970,52 @@ class HomericEditorController extends ChangeNotifier {
     if (_mutationUnavailable || event == CompositionInterruption.staleEpoch) {
       return false;
     }
+    if (event != CompositionInterruption.disposal &&
+        event != CompositionInterruption.externalBlockReplacement) {
+      _tidyComposition();
+    }
     return _finishComposition(notify: true);
+  }
+
+  /// Runs the normalizers over what the open composition wrote, as part of
+  /// it, before it ends without an edit of its own. Returns the mapping of
+  /// what they changed, or null.
+  Mapping? _tidyComposition() {
+    final start = _compositionStart;
+    final selection = _selection;
+    if (start == null || !_compositionDidEdit || _readOnly) return null;
+    final before = _document;
+    final tx = Transaction(before);
+    final tidy = _normalize(
+      tx,
+      before: start.document,
+      since: _compositionMapping,
+    );
+    if (tidy == null) return null;
+    final result = tx.finish();
+    if (!_allowsMutation(
+      origin: HomericCommitOrigin.textInput,
+      before: before,
+      after: result.doc,
+      changes: result.changes,
+    )) {
+      return null;
+    }
+    _document = result.doc;
+    _decorations = _decorations.map(result.mapping, result.changes);
+    _selection = selection?.map(tidy);
+    _composing = null;
+    _compositionMapping?.appendMapping(result.mapping);
+    _compositionStructural.addAll(result.changes.structural);
+    _notifyTransition(
+      documentChanged: true,
+      contentChanged: _canonicalTextDiffers(before, _document),
+      committedBefore: before,
+      committedMapping: result.mapping,
+      committedChanges: result.changes,
+      committedOrigin: HomericCommitOrigin.textInput,
+    );
+    return tidy;
   }
 
   /// Restores the exact state before the latest committed edit group.

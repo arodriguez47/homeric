@@ -2287,6 +2287,7 @@ class _HomericEditableParagraphState extends State<HomericEditableParagraph>
 
     for (final decoration in decorations) {
       if (decoration.kind != DecorationKind.replace) continue;
+      if (isSealedMarkHideDecoration(decoration)) continue;
       // A marker the host draws elsewhere stays folded under a selection;
       // only a caret in it shows its source.
       // The document's selection, not this block's piece of it: one that

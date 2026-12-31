@@ -35,6 +35,15 @@ base class MarkdownMarkHideSpec {
   /// instead (a to-do's box, a quote's bar). A selection over it keeps it
   /// hidden ([HomericHeldUnderSelection]); a caret in it shows it.
   static const lineMark = _MarkdownLineMarkHideSpec._();
+
+  /// Spec for source a reader never edits by hand (a `[[link]]`'s target):
+  /// it stays hidden under the caret, a selection and a composition. Only
+  /// [MarkdownMarkVisibility.sourceVisible] shows it.
+  static const sealed = _MarkdownSealedHideSpec._();
+}
+
+final class _MarkdownSealedHideSpec extends MarkdownMarkHideSpec {
+  const _MarkdownSealedHideSpec._() : super._();
 }
 
 final class _MarkdownLineMarkHideSpec extends MarkdownMarkHideSpec
@@ -47,7 +56,14 @@ bool isMarkdownMarkHideDecoration(Decoration decoration) =>
     decoration.kind == DecorationKind.replace &&
     decoration.replacementLength == 0 &&
     (identical(decoration.spec, MarkdownMarkHideSpec.instance) ||
-        identical(decoration.spec, MarkdownMarkHideSpec.lineMark));
+        identical(decoration.spec, MarkdownMarkHideSpec.lineMark) ||
+        identical(decoration.spec, MarkdownMarkHideSpec.sealed));
+
+/// Whether [decoration] hides source the caret never opens
+/// ([MarkdownMarkHideSpec.sealed]).
+bool isSealedMarkHideDecoration(Decoration decoration) =>
+    isMarkdownMarkHideDecoration(decoration) &&
+    identical(decoration.spec, MarkdownMarkHideSpec.sealed);
 
 /// A zero-length replace decoration that hides a markdown delimiter span.
 Decoration markdownMarkHideReplacement(
@@ -77,4 +93,19 @@ Decoration markdownLineMarkHideReplacement(
       end,
       replacementLength: 0,
       spec: MarkdownMarkHideSpec.lineMark,
+    );
+
+/// A zero-length replace decoration that hides source the caret never opens
+/// ([MarkdownMarkHideSpec.sealed]).
+Decoration markdownSealedHideReplacement(
+  String blockId,
+  int start,
+  int end,
+) =>
+    Decoration.replace(
+      blockId,
+      start,
+      end,
+      replacementLength: 0,
+      spec: MarkdownMarkHideSpec.sealed,
     );

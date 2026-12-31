@@ -30,6 +30,7 @@ import '../transform/transaction.dart';
 import '../transform/builders.dart';
 import 'note_marks.dart';
 import 'syntax_decorations.dart';
+import 'wiki_links.dart';
 import 'writing_feature.dart';
 
 /// One typed mark's two delimiters in a block, as `[start, end)` offsets:
@@ -97,7 +98,14 @@ final class HomericMarkPair {
 /// The paired marks [syntax] folds in [block]: `**bold**`, `*italic*`,
 /// `` `code` ``, `==highlight==` with [HomericSyntax.markdown], and the
 /// writing layer's `++asides++`, `~~strikes~~` and `{{annotations}}`.
-List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
+///
+/// With [HomericSyntax.linkWordsOnly], a labelled `[[link]]`'s source around
+/// its words is a pair too, but for the link at [openLinkAt].
+List<HomericMarkPair> homericMarkPairs(
+  HomericSyntax syntax,
+  Block block, {
+  int? openLinkAt,
+}) {
   final text = block.text;
   final pairs = <HomericMarkPair>[];
   void delimited(RegExp pattern, int width) {
@@ -140,7 +148,19 @@ List<HomericMarkPair> homericMarkPairs(HomericSyntax syntax, Block block) {
       );
     }
   }
-  return pairs;
+  return [...pairs, ..._linkPairs(syntax, block, openLinkAt)];
+}
+
+/// The `[[target|` and `]]` of each link that shows only its words
+/// ([HomericSyntax.linkWordsOnly]).
+Iterable<HomericMarkPair> _linkPairs(
+    HomericSyntax syntax, Block block, int? openAt) sync* {
+  if (!syntax.wikiLinks || !syntax.linkWordsOnly) return;
+  for (final m in HomericWikiLinks.allMatches(block.text)) {
+    if (m.hasLabel && m.start != openAt) {
+      yield HomericMarkPair(m.start, m.labelStart, m.labelEnd, m.end);
+    }
+  }
 }
 
 /// Only the pairs actually folded in live preview at [caret]. Use the
@@ -150,11 +170,16 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   HomericSyntax syntax,
   Block block, {
   int? caret,
+  int? openLinkAt,
 }) {
-  final pairs = homericMarkPairs(syntax, block);
+  final pairs = homericMarkPairs(syntax, block, openLinkAt: openLinkAt);
   if (pairs.isEmpty) return pairs;
   final folded = {
-    for (final d in syntax.decorationsFor(block, caret: caret))
+    for (final d in syntax.decorationsFor(
+      block,
+      caret: caret,
+      openLinkAt: openLinkAt,
+    ))
       if (isMarkdownMarkHideDecoration(d)) (d.start, d.end),
   };
   return [
@@ -181,6 +206,7 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   required int caret,
   required (int, int) deleted,
   int? revealCaret,
+  int? openLinkAt,
 }) {
   final text = block.text;
   final (from, to) = deleted;
@@ -192,18 +218,30 @@ List<HomericMarkPair> homericFoldedMarkPairs(
       (from, to)) {
     return null;
   }
-  final pairs = homericMarkPairs(syntax, block);
-  if (pairs.isEmpty) return null;
+  final all = homericMarkPairs(syntax, block, openLinkAt: openLinkAt);
+  if (all.isEmpty) return null;
   final hides = [
-    for (final d in syntax.decorationsFor(block, caret: revealCaret))
-      if (d.kind == DecorationKind.replace &&
-          d.spec == MarkdownMarkHideSpec.instance &&
-          // The editor shows a hidden range with the caret in it.
-          !(caret >= d.start && caret < d.end))
+    for (final d in syntax.decorationsFor(
+      block,
+      caret: revealCaret,
+      openLinkAt: openLinkAt,
+    ))
+      if (isSealedMarkHideDecoration(d) ||
+          d.kind == DecorationKind.replace &&
+              d.spec == MarkdownMarkHideSpec.instance &&
+              // The editor shows a hidden range with the caret in it.
+              !(caret >= d.start && caret < d.end))
         (d.start, d.end),
   ];
   bool folded(int start, int end) =>
       hides.any((h) => h.$1 <= start && end <= h.$2);
+  // A link that shows as typed is plain text to a key.
+  final links = _linkPairs(syntax, block, openLinkAt).toSet();
+  final pairs = [
+    for (final p in all)
+      if (!links.contains(p) || folded(p.openStart, p.openEnd)) p,
+  ];
+  if (pairs.isEmpty) return null;
 
   // The delimiter (and its pair) a character at [offset] belongs to.
   (HomericMarkPair, bool)? delimiterAt(int offset) {
@@ -229,6 +267,9 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   // Folded delimiters are stepped over: the letter past them goes.
   var at = forward ? from : to;
   var stepped = false;
+  // The caret crosses a link's edge with the key, so what is typed next goes
+  // where the letter was: in the words, or out of them.
+  var crossedLink = false;
   while (true) {
     final next = delimiterAt(forward ? at : at - 1);
     if (next == null || !next.$2) break;
@@ -238,6 +279,7 @@ List<HomericMarkPair> homericFoldedMarkPairs(
         ? (inOpen ? p.openEnd : p.closeEnd)
         : (inOpen ? p.openStart : p.closeStart);
     stepped = true;
+    crossedLink = crossedLink || links.contains(p);
   }
   if (!stepped) {
     return _emptying(pairs, (from, to), caret);
@@ -260,28 +302,33 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   final width = letter.$2 - letter.$1;
   return (
     ranges: [letter],
-    caret: forward ? caret : caret - width,
+    caret: crossedLink
+        ? (forward ? at : at - width)
+        : (forward ? caret : caret - width),
   );
 }
 
-/// Deleting [range] empties a mark's words: the whole mark goes.
+/// Deleting [range] empties a mark's words: the whole mark goes, and each
+/// mark around it that held nothing else, as in `[[card|**a**]]`.
 ({List<(int, int)> ranges, int caret})? _emptying(
   List<HomericMarkPair> pairs,
   (int, int) range,
   int caret,
 ) {
-  for (final p in pairs) {
-    if (range.$1 == p.openEnd && range.$2 == p.closeStart) {
-      final gone = p.closeEnd - p.openStart;
-      return (
-        ranges: [(p.openStart, p.closeEnd)],
-        caret: caret >= p.closeEnd
-            ? caret - gone
-            : (caret <= p.openStart ? caret : p.openStart),
-      );
-    }
+  HomericMarkPair? gone;
+  var (from, to) = range;
+  while (true) {
+    final around =
+        pairs.where((p) => from == p.openEnd && to == p.closeStart).firstOrNull;
+    if (around == null) break;
+    gone = around;
+    (from, to) = (around.openStart, around.closeEnd);
   }
-  return null;
+  if (gone == null) return null;
+  return (
+    ranges: [(from, to)],
+    caret: caret >= to ? caret - (to - from) : (caret <= from ? caret : from),
+  );
 }
 
 /// The caret after [p]'s delimiters go, from [caret] where it was.
@@ -355,6 +402,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
     this.revealCaret,
     this.noteMarkers,
     this.isActive,
+    this.openLinkAt,
   });
 
   /// The host's syntax.
@@ -368,6 +416,10 @@ final class HomericMarkDeletes extends HomericWritingFeature {
   /// The host's reveal caret in a block, which may differ from the
   /// selection while a mark stays drawn.
   final int? Function(String blockId)? revealCaret;
+
+  /// Where in a block a link's target is being typed, as in
+  /// [HomericSyntax.decorationsFor].
+  final int? Function(String blockId)? openLinkAt;
 
   /// Whether annotations have inline markers, as in
   /// [HomericSyntax.decorationsFor]. Defaults to true.
@@ -494,9 +546,13 @@ final class HomericMarkDeletes extends HomericWritingFeature {
 
     // Work inside out. Closing an empty inner mark may also empty its
     // parent, as when all the words in a bold annotation are deleted.
-    final pairs = homericFoldedMarkPairs(syntax, block, caret: caret)
-      ..sort((a, b) =>
-          (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
+    final pairs = homericFoldedMarkPairs(
+      syntax,
+      block,
+      caret: caret,
+      openLinkAt: openLinkAt?.call(block.id),
+    )..sort((a, b) =>
+        (a.closeEnd - a.openStart).compareTo(b.closeEnd - b.openStart));
     for (final pair in pairs) {
       if (to <= pair.openStart || from >= pair.closeEnd) continue;
       // An aside or strike cannot start or end with whitespace. Keep
@@ -685,6 +741,7 @@ final class HomericMarkDeletes extends HomericWritingFeature {
       caret: head.offset,
       deleted: (edit.start, edit.end),
       revealCaret: revealCaret == null ? head.offset : revealCaret!(block.id),
+      openLinkAt: openLinkAt?.call(block.id),
     );
     if (plan == null) return null;
     final index = head.blockIndex;

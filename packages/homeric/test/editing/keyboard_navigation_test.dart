@@ -25,12 +25,15 @@ void main() {
     String text, {
     double width = 87,
     bool navigateVisibleText = false,
+    Iterable<Decoration> Function(Block block)? decorate,
+    HomericWritingFeature? feature,
   }) async {
     final document = Document([
       Block(id: 'b', type: 'paragraph', runs: [InlineRun(text)]),
     ]);
     final controller = HomericEditorController(
         document: document, navigateVisibleText: navigateVisibleText);
+    if (feature != null) addTearDown(feature.installOn(controller));
     final input = HomericTextInputSession(controller: controller);
     addTearDown(input.dispose);
     addTearDown(controller.dispose);
@@ -45,7 +48,8 @@ void main() {
             inputSession: input,
             blockId: 'b',
             resolveStyle: (_) => style,
-            deriveDecorations: (block) => syntax.decorationsFor(block).toList(),
+            deriveDecorations: (block) =>
+                (decorate ?? syntax.decorationsFor)(block).toList(),
             slotBuilder: (_) => const SizedBox(width: 6, height: 6),
           ),
         ),
@@ -124,6 +128,75 @@ void main() {
     expect(editor.navigationOrigin, isNull);
     expect(editor.document.blocks.single.text, text);
   }, variant: desktops);
+
+  group('a link that shows only its words', () {
+    const text = 'a [[70160a1e-6b1f|old lamp]] b';
+    const visible = 'a old lamp b';
+    const links = HomericSyntax(linkWordsOnly: true);
+    // As a host that draws the words in the line, caret in them or not.
+    Iterable<Decoration> words(Block block) =>
+        links.decorationsFor(block, caret: block.text.indexOf('old'));
+
+    testWidgets('takes one press per letter, its source never shown',
+        (tester) async {
+      final editor = await open(tester, text,
+          navigateVisibleText: true, decorate: words, width: 400);
+      final start = editor.document.positionAt(0, 0);
+      editor.setSelection(HomericSelection.collapsed(start + text.length));
+      await tester.pump();
+      for (final extend in [false, true]) {
+        if (extend) await tester.sendKeyDownEvent(shift);
+        for (final arrow in [left, right]) {
+          for (var i = 1; i <= visible.length; i++) {
+            await tester.sendKeyEvent(arrow);
+            await tester.pump();
+            final p = paragraph(tester);
+            expect(p.source.viewText, visible, reason: '$arrow step $i');
+            expect(p.viewMap.docToView(editor.selection!.head - start),
+                arrow == left ? visible.length - i : i);
+          }
+        }
+        if (extend) await tester.sendKeyUpEvent(shift);
+      }
+    }, variant: desktops);
+
+    testWidgets('keeps its source hidden wherever the caret is put',
+        (tester) async {
+      final editor = await open(tester, text, decorate: words, width: 400);
+      final start = editor.document.positionAt(0, 0);
+      for (var at = 0; at <= text.length; at++) {
+        editor.setSelection(HomericSelection.collapsed(start + at));
+        await tester.pump();
+        expect(paragraph(tester).source.viewText, visible, reason: '$at');
+      }
+      editor.setSelection(
+          HomericSelection(anchor: start + 1, head: start + text.length));
+      await tester.pump();
+      expect(paragraph(tester).source.viewText, visible);
+    });
+
+    testWidgets('loses a word at a time', (tester) async {
+      final editor = await open(tester, text,
+          navigateVisibleText: true,
+          decorate: words,
+          width: 400,
+          feature: const HomericMarkDeletes(syntax: links));
+      final start = editor.document.positionAt(0, 0);
+      editor.setSelection(
+          HomericSelection.collapsed(start + text.length - ' b'.length));
+      await tester.pump();
+      void wordBack() => Actions.invoke(
+            tester.element(find.byType(HomericParagraph)),
+            const DeleteToNextWordBoundaryIntent(forward: false),
+          );
+      wordBack();
+      await tester.pump();
+      expect(paragraph(tester).source.viewText, 'a old  b');
+      wordBack();
+      await tester.pump();
+      expect(editor.document.blocks.single.text, 'a  b');
+    });
+  });
 
   testWidgets('Shift from either folded edge skips only the hidden delimiters',
       (tester) async {

@@ -36,6 +36,7 @@ export 'src/writing/footnote_punctuation.dart';
 export 'src/writing/hyphenation.dart';
 export 'src/writing/format_bar.dart';
 export 'src/writing/inline_annotation_shortcut.dart';
+export 'src/writing/link_words.dart';
 export 'src/writing/list_glyphs.dart';
 export 'src/writing/list_hang.dart';
 export 'src/writing/mark_deletes.dart';

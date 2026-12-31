@@ -1850,15 +1850,17 @@ class HomericEditorController extends ChangeNotifier {
         Mapping(steps.maps.sublist(0, index))
             .invert()
             .map(steps.maps[index].ranges.first, assoc: -1);
-    var next = 0;
+    // A block that moved has its corrections in another order on each side.
+    final paired = <int>{};
     for (var i = 0; i < start.maps.length; i++) {
       final step = start.maps[i];
       if (step.ranges.length != 3) continue;
       final place = between.mapResult(origin(start, i));
       if (place.deleted) continue;
-      for (var j = next; j < end.maps.length; j++) {
+      for (var j = 0; j < end.maps.length; j++) {
         final other = end.maps[j];
-        if (other.ranges.length != 3 ||
+        if (paired.contains(j) ||
+            other.ranges.length != 3 ||
             other.ranges[1] != step.ranges[1] ||
             other.ranges[2] != step.ranges[2] ||
             origin(end, j) != place.pos) {
@@ -1868,7 +1870,7 @@ class HomericEditorController extends ChangeNotifier {
           start.maps.length - 1 - i,
           start.maps.length + between.maps.length + j,
         );
-        next = j + 1;
+        paired.add(j);
         break;
       }
     }

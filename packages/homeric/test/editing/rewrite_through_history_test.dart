@@ -156,6 +156,41 @@ void main() {
     }
   });
 
+  test('and through a block that moved', () async {
+    final c = editor('OLD a\nOLD b\nOLD c');
+    expect(
+      c.applyTransaction(Transaction(c.document)..moveBlock('b2', 0)),
+      isTrue,
+    );
+    expect(c.rewriteThroughHistory(correct), isTrue);
+    final heard = <HomericCommittedChange>[];
+    final sub = c.committedChanges.listen(heard.add);
+    addTearDown(sub.cancel);
+    c
+      ..undo()
+      ..redo()
+      ..undo();
+    await Future<void>.delayed(Duration.zero);
+    expect(heard, hasLength(3));
+    for (final change in heard) {
+      for (final id in ['b0', 'b1', 'b2']) {
+        for (var i = 0; i < 5; i++) {
+          final result = change.mapping.mapResult(
+            change.before.positionAt(change.before.indexOfBlockId(id)!, i),
+          );
+          expect(
+            (result.pos, result.deleted),
+            (
+              change.after.positionAt(change.after.indexOfBlockId(id)!, i),
+              false,
+            ),
+            reason: '$id, $i',
+          );
+        }
+      }
+    }
+  });
+
   test('only history holds it: the document is untouched, undo is right', () {
     final c = editor('(OLD) x');
     put(c, 0, 6, '');

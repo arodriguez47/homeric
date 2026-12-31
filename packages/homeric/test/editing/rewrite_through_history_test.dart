@@ -109,6 +109,53 @@ void main() {
     });
   });
 
+  test('a place inside corrected text holds through undo and redo', () async {
+    final c = editor('(OLD) (OLD) x');
+    put(c, 13, 13, '!');
+    put(c, 0, 0, 'ab');
+    put(c, 8, 8, 'cd');
+    // One of the two goes.
+    put(c, 10, 15, '');
+    for (var i = 0; i < 2; i++) {
+      c.undo();
+    }
+    final heard = <HomericCommittedChange>[];
+    final sub = c.committedChanges.listen(heard.add);
+    addTearDown(sub.cancel);
+    expect(c.rewriteThroughHistory(correct), isTrue);
+    for (var i = 0; i < 2; i++) {
+      c
+        ..undo()
+        ..undo()
+        ..redo()
+        ..redo()
+        ..redo()
+        ..redo()
+        ..undo()
+        ..undo();
+    }
+    await Future<void>.delayed(Duration.zero);
+    for (final change in heard.skip(1)) {
+      final from = change.before.blocks.single.text;
+      final to = change.after.blocks.single.text;
+      final was = 'NEWER'.allMatches(from).toList();
+      final now = 'NEWER'.allMatches(to).toList();
+      // The first is always there; the second, but for one step.
+      for (var k = 0; k < was.length && k < now.length; k++) {
+        for (var i = 0; i < 5; i++) {
+          final result = change.mapping.mapResult(
+            change.before.positionAt(0, was[k].start + i),
+          );
+          expect(
+            (result.pos, result.deleted),
+            (change.after.positionAt(0, now[k].start + i), false),
+            reason: '$from -> $to, the letter $i of ${k + 1}',
+          );
+        }
+      }
+    }
+  });
+
   test('only history holds it: the document is untouched, undo is right', () {
     final c = editor('(OLD) x');
     put(c, 0, 6, '');
@@ -160,6 +207,24 @@ void main() {
 
   test('refused when it would do more than change text, or read-only', () {
     final c = editor('(OLD) x\ny');
+    for (final more in <void Function(Transaction)>[
+      (tx) => tx.setBlockType('b0', 'heading'),
+      (tx) => tx.setBlockAttributes('b0', const {'level': 1}),
+      (tx) => tx.toggleMark(
+            tx.doc.positionAt(0, 0),
+            tx.doc.positionAt(0, 2),
+            'bold',
+            true,
+          ),
+    ]) {
+      expect(
+        c.rewriteThroughHistory((tx) {
+          correct(tx);
+          more(tx);
+        }),
+        isFalse,
+      );
+    }
     expect(
       c.rewriteThroughHistory(
         (tx) =>

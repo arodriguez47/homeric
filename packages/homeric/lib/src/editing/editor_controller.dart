@@ -1702,8 +1702,8 @@ class HomericEditorController extends ChangeNotifier {
   /// can bring back. It is no step of its own, and neither stack is lost.
   ///
   /// [rewrite] appends to a transaction over each of those documents. It may
-  /// change text only: a document whose blocks it adds, removes, reorders or
-  /// renames refuses the whole call, as does a [mutationPolicy] shown the
+  /// change text only: one step that changes formatting, or a block other than
+  /// in its text, in any of them refuses the whole call, as does a [mutationPolicy] shown the
   /// change to the current document with the ones to history beside it. An
   /// open composition is committed first. Returns whether anything changed.
   ///
@@ -1727,10 +1727,18 @@ class HomericEditorController extends ChangeNotifier {
     if (rewritten.values.every((result) => result == null)) return false;
     for (final MapEntry(key: before, value: result) in rewritten.entries) {
       if (result == null) continue;
+      // A step that moves no position changed no text.
+      if (result.mapping.maps.any((map) => map.ranges.isEmpty)) return false;
       final after = result.doc;
       if (after.blockCount != before.blockCount) return false;
       for (var i = 0; i < after.blockCount; i++) {
-        if (after.blocks[i].id != before.blocks[i].id) return false;
+        final was = before.blocks[i];
+        final now = after.blocks[i];
+        if (now.id != was.id ||
+            now.type != was.type ||
+            !mapEquals(now.attributes, was.attributes)) {
+          return false;
+        }
       }
     }
     final before = _document;
@@ -1773,13 +1781,13 @@ class HomericEditorController extends ChangeNotifier {
       final start = of(from);
       final end = of(to);
       if (start == null && end == null) return entry;
-      final mapping = Mapping();
-      if (start != null) mapping.appendMappingInverted(start.mapping);
-      mapping.appendMapping(entry.mapping);
-      if (end != null) mapping.appendMapping(end.mapping);
       return _HistoryEntry(
         snapshot: moved(entry.snapshot),
-        mapping: mapping,
+        mapping: _betweenRewrites(
+          start?.mapping ?? Mapping(),
+          entry.mapping,
+          end?.mapping ?? Mapping(),
+        ),
         changes: ChangeList.compute(
           start?.doc ?? from,
           end?.doc ?? to,
@@ -1820,6 +1828,51 @@ class HomericEditorController extends ChangeNotifier {
           current == null ? null : HomericCommitOrigin.externalTransaction,
     );
     return true;
+  }
+
+  /// [between], which led from one document to another, for the two as
+  /// [start] and [end] rewrote them.
+  ///
+  /// Text corrected alike on both sides was there all along: its steps in
+  /// [end] mirror their inverses out of [start], so a position inside it
+  /// keeps its place instead of falling to an edge.
+  static Mapping _betweenRewrites(
+    Mapping start,
+    Mapping between,
+    Mapping end,
+  ) {
+    final mapping = Mapping()
+      ..appendMappingInverted(start)
+      ..appendMapping(between)
+      ..appendMapping(end);
+    // Where step [index] of [steps] wrote, before any of them.
+    int origin(Mapping steps, int index) =>
+        Mapping(steps.maps.sublist(0, index))
+            .invert()
+            .map(steps.maps[index].ranges.first, assoc: -1);
+    var next = 0;
+    for (var i = 0; i < start.maps.length; i++) {
+      final step = start.maps[i];
+      if (step.ranges.length != 3) continue;
+      final place = between.mapResult(origin(start, i));
+      if (place.deleted) continue;
+      for (var j = next; j < end.maps.length; j++) {
+        final other = end.maps[j];
+        if (other.ranges.length != 3 ||
+            other.ranges[1] != step.ranges[1] ||
+            other.ranges[2] != step.ranges[2] ||
+            origin(end, j) != place.pos) {
+          continue;
+        }
+        mapping.setMirror(
+          start.maps.length - 1 - i,
+          start.maps.length + between.maps.length + j,
+        );
+        next = j + 1;
+        break;
+      }
+    }
+    return mapping;
   }
 
   /// Applies one bounded prepared command as a single observable transition.

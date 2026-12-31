@@ -1697,6 +1697,186 @@ class HomericEditorController extends ChangeNotifier {
     return true;
   }
 
+  /// Corrects text the writer neither typed nor sees as an edit (where a
+  /// link points, say), in the document and in every state [undo] and [redo]
+  /// can bring back. It is no step of its own, and neither stack is lost.
+  ///
+  /// [rewrite] appends to a transaction over each of those documents. It may
+  /// change text only: one step that changes formatting, or a block other than
+  /// in its text, in any of them refuses the whole call, as does a [mutationPolicy] shown the
+  /// change to the current document with the ones to history beside it. An
+  /// open composition is committed first. Returns whether anything changed.
+  ///
+  /// The change is a [HomericCommitOrigin.externalTransaction], and the
+  /// selection maps through it. Normalizers don't run.
+  bool rewriteThroughHistory(void Function(Transaction transaction) rewrite) {
+    if (_mutationUnavailable || _readOnly) return false;
+    final rewritten = Map<Document, TransactionResult?>.identity();
+    TransactionResult? of(Document document) =>
+        rewritten.putIfAbsent(document, () {
+          final transaction = Transaction(document);
+          rewrite(transaction);
+          return transaction.docChanged ? transaction.finish() : null;
+        });
+
+    of(_document);
+    if (_compositionStart case final start?) of(start.document);
+    for (final entry in _undoStack.followedBy(_redoStack)) {
+      of(entry.snapshot.document);
+    }
+    if (rewritten.values.every((result) => result == null)) return false;
+    for (final MapEntry(key: before, value: result) in rewritten.entries) {
+      if (result == null) continue;
+      // A step that moves no position changed no text.
+      if (result.mapping.maps.any((map) => map.ranges.isEmpty)) return false;
+      final after = result.doc;
+      if (after.blockCount != before.blockCount) return false;
+      for (var i = 0; i < after.blockCount; i++) {
+        final was = before.blocks[i];
+        final now = after.blocks[i];
+        if (now.id != was.id ||
+            now.type != was.type ||
+            !mapEquals(now.attributes, was.attributes)) {
+          return false;
+        }
+      }
+    }
+    final before = _document;
+    final current = of(before);
+    if (!_allowsMutation(
+      origin: HomericCommitOrigin.externalTransaction,
+      before: before,
+      after: current?.doc ?? before,
+      changes: current?.changes ??
+          ChangeList.compute(before, before, const <StructuralChange>[]),
+      retainedHistoryMutations: [
+        for (final MapEntry(key: document, value: result) in rewritten.entries)
+          if (result != null && !identical(document, before))
+            HomericRetainedHistoryMutation(
+              before: document,
+              after: result.doc,
+              mapping: result.mapping,
+              changes: result.changes,
+            ),
+      ],
+    )) {
+      return false;
+    }
+
+    _finishComposition(notify: false);
+    _EditorSnapshot moved(_EditorSnapshot snapshot) {
+      final result = of(snapshot.document);
+      if (result == null) return snapshot;
+      return _EditorSnapshot(
+        result.doc,
+        snapshot.decorations.map(result.mapping, result.changes),
+        snapshot.selection?.map(result.mapping),
+        snapshot.composing?.map(result.mapping),
+        snapshot.preferredX,
+      );
+    }
+
+    // An entry's mapping leads from [from] to [to] as they were.
+    _HistoryEntry entryFor(_HistoryEntry entry, Document from, Document to) {
+      final start = of(from);
+      final end = of(to);
+      if (start == null && end == null) return entry;
+      return _HistoryEntry(
+        snapshot: moved(entry.snapshot),
+        mapping: _betweenRewrites(
+          start?.mapping ?? Mapping(),
+          entry.mapping,
+          end?.mapping ?? Mapping(),
+        ),
+        changes: ChangeList.compute(
+          start?.doc ?? from,
+          end?.doc ?? to,
+          List<StructuralChange>.of(entry.changes.structural),
+        ),
+      );
+    }
+
+    var next = before;
+    for (var i = _undoStack.length - 1; i >= 0; i--) {
+      final entry = _undoStack[i];
+      final document = entry.snapshot.document;
+      _undoStack[i] = entryFor(entry, document, next);
+      next = document;
+    }
+    next = before;
+    for (var i = _redoStack.length - 1; i >= 0; i--) {
+      final entry = _redoStack[i];
+      final document = entry.snapshot.document;
+      _redoStack[i] = entryFor(entry, next, document);
+      next = document;
+    }
+    if (current != null) {
+      final now = moved(_snapshot());
+      _document = now.document;
+      _decorations = now.decorations;
+      _selection = now.selection;
+      _navigationOrigin = _navigationOrigin?.map(current.mapping);
+    }
+    _notifyTransition(
+      documentChanged: current != null,
+      contentChanged:
+          current != null && _canonicalTextDiffers(before, _document),
+      committedBefore: current == null ? null : before,
+      committedMapping: current?.mapping,
+      committedChanges: current?.changes,
+      committedOrigin:
+          current == null ? null : HomericCommitOrigin.externalTransaction,
+    );
+    return true;
+  }
+
+  /// [between], which led from one document to another, for the two as
+  /// [start] and [end] rewrote them.
+  ///
+  /// Text corrected alike on both sides was there all along: its steps in
+  /// [end] mirror their inverses out of [start], so a position inside it
+  /// keeps its place instead of falling to an edge.
+  static Mapping _betweenRewrites(
+    Mapping start,
+    Mapping between,
+    Mapping end,
+  ) {
+    final mapping = Mapping()
+      ..appendMappingInverted(start)
+      ..appendMapping(between)
+      ..appendMapping(end);
+    // Where step [index] of [steps] wrote, before any of them.
+    int origin(Mapping steps, int index) =>
+        Mapping(steps.maps.sublist(0, index))
+            .invert()
+            .map(steps.maps[index].ranges.first, assoc: -1);
+    // A block that moved has its corrections in another order on each side.
+    final paired = <int>{};
+    for (var i = 0; i < start.maps.length; i++) {
+      final step = start.maps[i];
+      if (step.ranges.length != 3) continue;
+      final place = between.mapResult(origin(start, i));
+      if (place.deleted) continue;
+      for (var j = 0; j < end.maps.length; j++) {
+        final other = end.maps[j];
+        if (paired.contains(j) ||
+            other.ranges.length != 3 ||
+            other.ranges[1] != step.ranges[1] ||
+            other.ranges[2] != step.ranges[2] ||
+            origin(end, j) != place.pos) {
+          continue;
+        }
+        mapping.setMirror(
+          start.maps.length - 1 - i,
+          start.maps.length + between.maps.length + j,
+        );
+        paired.add(j);
+        break;
+      }
+    }
+    return mapping;
+  }
+
   /// Applies one bounded prepared command as a single observable transition.
   ///
   /// The final mutation and every history-retained intermediate document are

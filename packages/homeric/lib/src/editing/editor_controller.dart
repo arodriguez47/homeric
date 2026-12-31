@@ -1697,6 +1697,131 @@ class HomericEditorController extends ChangeNotifier {
     return true;
   }
 
+  /// Corrects text the writer neither typed nor sees as an edit (where a
+  /// link points, say), in the document and in every state [undo] and [redo]
+  /// can bring back. It is no step of its own, and neither stack is lost.
+  ///
+  /// [rewrite] appends to a transaction over each of those documents. It may
+  /// change text only: a document whose blocks it adds, removes, reorders or
+  /// renames refuses the whole call, as does a [mutationPolicy] shown the
+  /// change to the current document with the ones to history beside it. An
+  /// open composition is committed first. Returns whether anything changed.
+  ///
+  /// The change is a [HomericCommitOrigin.externalTransaction], and the
+  /// selection maps through it. Normalizers don't run.
+  bool rewriteThroughHistory(void Function(Transaction transaction) rewrite) {
+    if (_mutationUnavailable || _readOnly) return false;
+    final rewritten = Map<Document, TransactionResult?>.identity();
+    TransactionResult? of(Document document) =>
+        rewritten.putIfAbsent(document, () {
+          final transaction = Transaction(document);
+          rewrite(transaction);
+          return transaction.docChanged ? transaction.finish() : null;
+        });
+
+    of(_document);
+    if (_compositionStart case final start?) of(start.document);
+    for (final entry in _undoStack.followedBy(_redoStack)) {
+      of(entry.snapshot.document);
+    }
+    if (rewritten.values.every((result) => result == null)) return false;
+    for (final MapEntry(key: before, value: result) in rewritten.entries) {
+      if (result == null) continue;
+      final after = result.doc;
+      if (after.blockCount != before.blockCount) return false;
+      for (var i = 0; i < after.blockCount; i++) {
+        if (after.blocks[i].id != before.blocks[i].id) return false;
+      }
+    }
+    final before = _document;
+    final current = of(before);
+    if (!_allowsMutation(
+      origin: HomericCommitOrigin.externalTransaction,
+      before: before,
+      after: current?.doc ?? before,
+      changes: current?.changes ??
+          ChangeList.compute(before, before, const <StructuralChange>[]),
+      retainedHistoryMutations: [
+        for (final MapEntry(key: document, value: result) in rewritten.entries)
+          if (result != null && !identical(document, before))
+            HomericRetainedHistoryMutation(
+              before: document,
+              after: result.doc,
+              mapping: result.mapping,
+              changes: result.changes,
+            ),
+      ],
+    )) {
+      return false;
+    }
+
+    _finishComposition(notify: false);
+    _EditorSnapshot moved(_EditorSnapshot snapshot) {
+      final result = of(snapshot.document);
+      if (result == null) return snapshot;
+      return _EditorSnapshot(
+        result.doc,
+        snapshot.decorations.map(result.mapping, result.changes),
+        snapshot.selection?.map(result.mapping),
+        snapshot.composing?.map(result.mapping),
+        snapshot.preferredX,
+      );
+    }
+
+    // An entry's mapping leads from [from] to [to] as they were.
+    _HistoryEntry entryFor(_HistoryEntry entry, Document from, Document to) {
+      final start = of(from);
+      final end = of(to);
+      if (start == null && end == null) return entry;
+      final mapping = Mapping();
+      if (start != null) mapping.appendMappingInverted(start.mapping);
+      mapping.appendMapping(entry.mapping);
+      if (end != null) mapping.appendMapping(end.mapping);
+      return _HistoryEntry(
+        snapshot: moved(entry.snapshot),
+        mapping: mapping,
+        changes: ChangeList.compute(
+          start?.doc ?? from,
+          end?.doc ?? to,
+          List<StructuralChange>.of(entry.changes.structural),
+        ),
+      );
+    }
+
+    var next = before;
+    for (var i = _undoStack.length - 1; i >= 0; i--) {
+      final entry = _undoStack[i];
+      final document = entry.snapshot.document;
+      _undoStack[i] = entryFor(entry, document, next);
+      next = document;
+    }
+    next = before;
+    for (var i = _redoStack.length - 1; i >= 0; i--) {
+      final entry = _redoStack[i];
+      final document = entry.snapshot.document;
+      _redoStack[i] = entryFor(entry, next, document);
+      next = document;
+    }
+    if (current != null) {
+      final now = moved(_snapshot());
+      _document = now.document;
+      _decorations = now.decorations;
+      _selection = now.selection;
+      _navigationOrigin = _navigationOrigin?.map(current.mapping);
+    }
+    _notifyTransition(
+      documentChanged: current != null,
+      contentChanged:
+          current != null && _canonicalTextDiffers(before, _document),
+      committedBefore: current == null ? null : before,
+      committedMapping: current?.mapping,
+      committedChanges: current?.changes,
+      committedOrigin:
+          current == null ? null : HomericCommitOrigin.externalTransaction,
+    );
+    return true;
+  }
+
   /// Applies one bounded prepared command as a single observable transition.
   ///
   /// The final mutation and every history-retained intermediate document are

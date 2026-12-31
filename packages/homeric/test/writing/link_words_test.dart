@@ -280,6 +280,20 @@ void main() {
     }
   });
 
+  test('blocks moved whole keep their links', () {
+    final c = editor('[[a|one^]]\n[[b plain\n[[b|two]]');
+    final move = Transaction(c.document)..moveBlock('b0', 2);
+    expect(
+      c.applyPreparedCommand(HomericPreparedCommand(
+        stages: [move],
+        selection: c.selection!.map(move.mapping),
+      )),
+      isTrue,
+    );
+    expect(c.document.blocks.map((b) => b.text),
+        ['[[b plain', '[[b|two]]', '[[a|one]]']);
+  });
+
   test('joining blocks and rewriting links elsewhere mends nothing', () {
     final c = editor('a [[id|foo]]\n^[[ie|bar]] b');
     c.deleteBackward();

@@ -184,19 +184,19 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// before or after this one.
   void normalize(Document before, Transaction transaction) {
     if (isActive?.call() == false) return;
+    // A prepared command brings no mapping from [before]. It rewrites a
+    // block's words or moves whole blocks, neither of which cuts a link.
+    if (!identical(transaction.before, before)) return;
     final after = transaction.doc;
     // The blocks the edit touched: [first, lastBefore] became
     // [first, lastAfter]. One it left alone is the very same object, where
     // one that only reads the same may be made of two.
-    final tracked = identical(transaction.before, before);
-    bool untouched(Block a, Block b) =>
-        tracked ? identical(a, b) : a.text == b.text;
     final shorter = before.blockCount < after.blockCount
         ? before.blockCount
         : after.blockCount;
     var first = 0;
     while (first < shorter &&
-        untouched(before.blocks[first], after.blocks[first])) {
+        identical(before.blocks[first], after.blocks[first])) {
       first++;
     }
     if (first >= shorter) return;
@@ -204,16 +204,14 @@ final class HomericLinkWords extends HomericWritingFeature {
     var lastAfter = after.blockCount - 1;
     while (lastBefore > first &&
         lastAfter > first &&
-        untouched(before.blocks[lastBefore], after.blocks[lastAfter])) {
+        identical(before.blocks[lastBefore], after.blocks[lastAfter])) {
       lastBefore--;
       lastAfter--;
     }
     // An edit within one block is [intercept]'s and the deletes'.
     if (lastBefore == first && lastAfter == first) return;
 
-    final place = tracked
-        ? _placeByMapping(before, transaction)
-        : _placeByText(before, after, first, lastBefore, lastAfter);
+    final place = _places(before, transaction);
     final fronts = <_HalfLink>[];
     final backs = <_HalfLink>[];
     for (var i = first; i <= lastBefore; i++) {
@@ -293,7 +291,7 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// Where each character of [before] is now, asked of [tx]'s mapping: the
   /// very one, not another that reads the same. Letters that repeat on both
   /// sides of a cut would else move into the wrong link.
-  static _PlaceOf _placeByMapping(Document before, Transaction tx) {
+  static _PlaceOf _places(Document before, Transaction tx) {
     final after = tx.doc;
     return (block, offset) {
       final from = before.positionAt(block, offset);
@@ -303,50 +301,6 @@ final class HomericLinkWords extends HomericWritingFeature {
       return at is InlinePosition
           ? (block: at.blockIndex, offset: at.offset)
           : null;
-    };
-  }
-
-  /// The same read off the texts, for a prepared command, whose transaction
-  /// starts from its result: what begins the first block and what ends the
-  /// last one was there before.
-  static _PlaceOf _placeByText(
-    Document before,
-    Document after,
-    int first,
-    int lastBefore,
-    int lastAfter,
-  ) {
-    int least(int a, int b) => a < b ? a : b;
-    final head = before.blocks[first].text;
-    final tail = before.blocks[lastBefore].text;
-    final headNow = after.blocks[first].text;
-    final tailNow = after.blocks[lastAfter].text;
-    var start = 0;
-    final most = least(head.length, headNow.length);
-    while (start < most && head[start] == headNow[start]) {
-      start++;
-    }
-    // One block on either side holds each character once.
-    final room = least(
-      tail.length - (lastBefore == first ? start : 0),
-      tailNow.length - (lastAfter == first ? start : 0),
-    );
-    var end = 0;
-    while (end < room &&
-        tail[tail.length - 1 - end] == tailNow[tailNow.length - 1 - end]) {
-      end++;
-    }
-    return (block, offset) {
-      if (block == first && offset < start) {
-        return (block: first, offset: offset);
-      }
-      if (block == lastBefore && offset >= tail.length - end) {
-        return (
-          block: lastAfter,
-          offset: offset + tailNow.length - tail.length,
-        );
-      }
-      return null;
     };
   }
 }

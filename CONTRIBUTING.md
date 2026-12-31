@@ -16,6 +16,14 @@ melos run test
 melos run format-check
 ```
 
+## GitHub checks
+
+PRs to `main` get Codex review and Linux analysis. There is no test run on
+merge. **Nightly tests** checks `main` at 06:57 UTC and runs the full suite
+when the commit differs from the last successful night. A failed run retries
+the next night. Pushing a `v*` tag or starting **Homeric checks** manually
+always runs formatting, analysis, package tests, macOS goldens and Chrome tests.
+
 ## Project status
 
 Homeric is being built **from scratch** and is pre-alpha. Until the core primitives land, please **do not contribute feature PRs**. The most valuable contributions right now are:

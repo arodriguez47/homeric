@@ -165,6 +165,21 @@ void main() {
       expect(shown(c), contains('[[id|a'));
     });
 
+    test('the last letter of a mark that is all of the words takes both', () {
+      for (final words in ['**a**', '==a==', '==**a**==']) {
+        for (final forward in [false, true]) {
+          final c =
+              editor(forward ? 'x ^[[id|$words]] y' : 'x [[id|$words]]^ y');
+          key(c, forward: forward);
+          expect(shown(c), 'x ^ y', reason: '$words, forward: $forward');
+        }
+      }
+      final c = editor('x [[id|b **a**]]^ y');
+      key(c);
+      expect(shown(c), startsWith('x [[id|b '));
+      expect(shown(c), isNot(contains('*')));
+    });
+
     test('from the front', () {
       final c = editor('a ^[[id|abc]] d');
       key(c, forward: true);

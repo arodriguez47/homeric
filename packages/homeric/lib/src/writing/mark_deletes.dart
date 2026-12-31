@@ -308,24 +308,27 @@ List<HomericMarkPair> homericFoldedMarkPairs(
   );
 }
 
-/// Deleting [range] empties a mark's words: the whole mark goes.
+/// Deleting [range] empties a mark's words: the whole mark goes, and each
+/// mark around it that held nothing else, as in `[[card|**a**]]`.
 ({List<(int, int)> ranges, int caret})? _emptying(
   List<HomericMarkPair> pairs,
   (int, int) range,
   int caret,
 ) {
-  for (final p in pairs) {
-    if (range.$1 == p.openEnd && range.$2 == p.closeStart) {
-      final gone = p.closeEnd - p.openStart;
-      return (
-        ranges: [(p.openStart, p.closeEnd)],
-        caret: caret >= p.closeEnd
-            ? caret - gone
-            : (caret <= p.openStart ? caret : p.openStart),
-      );
-    }
+  HomericMarkPair? gone;
+  var (from, to) = range;
+  while (true) {
+    final around =
+        pairs.where((p) => from == p.openEnd && to == p.closeStart).firstOrNull;
+    if (around == null) break;
+    gone = around;
+    (from, to) = (around.openStart, around.closeEnd);
   }
-  return null;
+  if (gone == null) return null;
+  return (
+    ranges: [(from, to)],
+    caret: caret >= to ? caret - (to - from) : (caret <= from ? caret : from),
+  );
 }
 
 /// The caret after [p]'s delimiters go, from [caret] where it was.

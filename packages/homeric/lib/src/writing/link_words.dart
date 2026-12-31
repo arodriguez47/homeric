@@ -184,11 +184,10 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// before or after this one.
   void normalize(Document before, Transaction transaction) {
     if (isActive?.call() == false) return;
-    // A prepared command brings no mapping from [before]. It moves whole
-    // blocks or rewrites one block's words, and of those only a line break
-    // put in the block (a soft-broken quote's Return) cuts a link.
+    // A prepared command and a composition bring no mapping from [before].
+    // The one moves whole blocks or, like the other, writes in one block.
     if (!identical(transaction.before, before)) {
-      _mendSoftBreak(before, transaction);
+      _mendWritten(before, transaction);
       return;
     }
     final after = transaction.doc;
@@ -212,8 +211,11 @@ final class HomericLinkWords extends HomericWritingFeature {
       lastBefore--;
       lastAfter--;
     }
-    // An edit within one block is [intercept]'s and the deletes'.
-    if (lastBefore == first && lastAfter == first) return;
+    if (lastBefore == first && lastAfter == first) {
+      // [intercept] and the deletes saw to this one, but for a composition.
+      _mendWritten(before, transaction);
+      return;
+    }
 
     final place = _places(before, transaction);
     final fronts = <_HalfLink>[];
@@ -250,8 +252,11 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
   }
 
-  /// Mends the link a line break was put in, both halves being in one block.
-  void _mendSoftBreak(Document before, Transaction tx) {
+  /// Mends the link one block's edit wrote in: a line break (a soft-broken
+  /// quote's Return) leaves the link before it, a bracket (from an input
+  /// method) goes, or closes the link when at its end, and a link left with
+  /// no words becomes what was written.
+  void _mendWritten(Document before, Transaction tx) {
     if (before.blockCount != tx.doc.blockCount) return;
     var index = 0;
     while (index < before.blockCount &&
@@ -262,37 +267,60 @@ final class HomericLinkWords extends HomericWritingFeature {
     final block = before.blocks[index];
     final text = block.text;
     final now = tx.doc.blocks[index].text;
-    final shift = now.length - text.length;
-    if (block.id != tx.doc.blocks[index].id || shift <= 0) return;
+    if (block.id != tx.doc.blocks[index].id || text == now) return;
+    // [at, to) became [at, end).
     var at = 0;
-    while (at < text.length && text[at] == now[at]) {
+    while (at < text.length && at < now.length && text[at] == now[at]) {
       at++;
     }
-    if (!now.substring(at, at + shift).contains('\n') ||
-        text.substring(at) != now.substring(at + shift)) {
-      return;
+    var to = text.length;
+    var end = now.length;
+    while (to > at && end > at && text[to - 1] == now[end - 1]) {
+      to--;
+      end--;
     }
-    final link =
-        _links(block).where((m) => at > m.start && at < m.end).firstOrNull;
+    final shift = now.length - text.length;
+    final link = _links(block)
+        .where((m) => at > m.start && at < m.end && to <= m.end)
+        .firstOrNull;
     if (link == null) return;
+    final written = now.substring(at, end);
     void delete(int start, int end) => tx.deleteRange(
           tx.doc.positionAt(index, start),
           tx.doc.positionAt(index, end),
         );
-    if (at > link.labelStart) {
-      final close = at > link.labelEnd ? at : link.labelEnd;
-      delete(close + shift, link.end + shift);
-      tx.insertText(
-        tx.doc.positionAt(index, at),
-        ']' * (at > link.labelEnd ? link.end - at : 2),
-      );
+    void insert(int offset, String text) =>
+        tx.insertText(tx.doc.positionAt(index, offset), text);
+
+    if (written.contains('\n')) {
+      if (to != at) return;
+      if (at > link.labelStart) {
+        final close = at > link.labelEnd ? at : link.labelEnd;
+        delete(close + shift, link.end + shift);
+        insert(at, ']' * (at > link.labelEnd ? link.end - at : 2));
+      } else {
+        // Before the first word: the whole link goes to the new line.
+        insert(end, text.substring(link.start, at));
+        delete(link.start, at);
+      }
+      return;
+    }
+    if (at < link.labelStart || to > link.labelEnd) return;
+    final first = written.indexOf(_brackets);
+    final wordsEnd = link.labelEnd + shift;
+    if (now.substring(link.labelStart, wordsEnd).replaceAll(_brackets, '') ==
+        '') {
+      delete(wordsEnd, link.end + shift);
+      delete(link.start, link.labelStart);
+    } else if (first >= 0 &&
+        to == link.labelEnd &&
+        at + first > link.labelStart) {
+      delete(wordsEnd, link.end + shift);
+      insert(at + first, ']]');
     } else {
-      // Before the first word: the whole link goes to the new line.
-      tx.insertText(
-        tx.doc.positionAt(index, at + shift),
-        text.substring(link.start, at),
-      );
-      delete(link.start, at);
+      for (final m in _brackets.allMatches(written).toList().reversed) {
+        delete(at + m.start, at + m.end);
+      }
     }
   }
 

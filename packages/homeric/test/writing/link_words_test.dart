@@ -311,6 +311,54 @@ void main() {
     expect(c.document.blocks.single.text, '> a \n> [[id|foobar]] b\n> next');
   });
 
+  test('what an input method commits keeps the link whole, in one undo step',
+      () {
+    for (final (before, typed, after) in [
+      ('[[id|la^mp]] b', 'e', '[[id|lae^mp]] b'),
+      ('[[id|la^mp]] b', '[', '[[id|la^mp]] b'),
+      ('[[id|la^mp]] b', 'x]y', '[[id|laxy^mp]] b'),
+      ('[[id|lamp^]] b', 'x[y', '[[id|lampx]][y^ b'),
+      ('[[id|^lamp]] b', '[', '[[id|^lamp]] b'),
+      ('[[id|^lamp^]] b', '[', '[^ b'),
+    ]) {
+      // Committed by a last edit, by the same value again, or by a blur.
+      for (final end in ['edit', 'value', 'blur']) {
+        final c = editor(before);
+        final start = c.document;
+        final id = c.document.blocks.single.id;
+        final from = before.indexOf('^');
+        final to = before.replaceFirst('^', '').lastIndexOf('^');
+        void put(int a, int b, String text, {bool composing = true}) =>
+            c.applyBlockEditBatch(
+              blockId: id,
+              edits: [CanonicalTextEdit(a, b, text)],
+              selection: BlockTextSelection.collapsed(a + text.length),
+              composing: composing ? BlockTextRange(a, a + text.length) : null,
+            );
+        final last = to > from ? to : from;
+        if (end == 'edit') {
+          put(from, last, 'q');
+          put(from, from + 1, typed, composing: false);
+        } else {
+          put(from, last, typed);
+          if (end == 'blur') {
+            c.interruptComposition(CompositionInterruption.blur);
+          } else {
+            c.applyBlockEditBatch(
+              blockId: id,
+              edits: const [],
+              selection: BlockTextSelection.collapsed(from + typed.length),
+            );
+          }
+        }
+        expect(c.composing, isNull);
+        expect(shown(c), after, reason: '$before, $typed, by $end');
+        c.undo();
+        expect(c.document, start, reason: '$before, $typed, by $end');
+      }
+    }
+  });
+
   test('syntaxes that show links otherwise are not equal', () {
     expect(syntax, isNot(const HomericSyntax()));
     expect(syntax, const HomericSyntax(linkWordsOnly: true));

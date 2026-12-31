@@ -332,6 +332,10 @@ void main() {
       ('[[id|^lamp]] b', '[x', '[x[[id|^lamp]] b'),
       ('[[id|^ lamp]] b', ' ', ' [[id|^ lamp]] b'),
       ('[[id|^lamp^]] b', 'lamp ', '[[id|lamp]] ^ b'),
+      ('[[id|la^m^p]] b', '[', '[[id|la^p]] b'),
+      ('[[id|lam^p^]] b', ' ', '[[id|lam]] ^ b'),
+      ('[[id|^lamp^]] b', ' ]y', '[[id| y^]] b'),
+      ('[[id|la^m^p]] b', 'm', '[[id|lam^p]] b'),
     ]) {
       // Committed by a last edit, the same value again, a blur, a tap, or
       // the editor going read-only.
@@ -421,6 +425,25 @@ void main() {
     expect(c.canUndo, isTrue);
     expect(c.setSelection(HomericSelection.collapsed(c.selection!.head - 1)),
         isTrue);
+  });
+
+  test('an edit from outside may change a link\'s hidden source', () {
+    for (final (from, to, after) in [
+      (3, 4, '[[ac|words]]'),
+      (2, 3, '[[bc|words]]'),
+      (1, 2, '[abc|words]]'),
+      (5, 6, '[[abcwords]]'),
+      (11, 12, '[[abc|words]'),
+    ]) {
+      final c = editor('^[[abc|words]]');
+      final tx = Transaction(c.document)
+        ..deleteRange(
+          c.document.positionAt(0, from),
+          c.document.positionAt(0, to),
+        );
+      expect(c.applyTransaction(tx), isTrue);
+      expect(c.document.blocks.single.text, after);
+    }
   });
 
   test('syntaxes that show links otherwise are not equal', () {

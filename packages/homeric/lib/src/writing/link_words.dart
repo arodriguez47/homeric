@@ -23,6 +23,7 @@ import '../model/document.dart';
 import '../model/position.dart';
 import '../transform/builders.dart';
 import '../transform/mapping.dart';
+import '../transform/step_map.dart';
 import '../transform/transaction.dart';
 import 'mark_deletes.dart';
 import 'syntax_decorations.dart';
@@ -227,7 +228,7 @@ final class HomericLinkWords extends HomericWritingFeature {
       if (block.id != after.blocks[first].id) return;
       // The last first: the offsets before it then hold.
       for (final link in _links(block).toList().reversed) {
-        _mendWritten(transaction, first, link, place);
+        _mendWritten(transaction, first, block.text, link, place);
       }
       return;
     }
@@ -266,13 +267,15 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
   }
 
-  /// Mends a [link] the edit of block [index] wrote in: a line break (a
+  /// Mends a [link] of the text [was] that the edit of block [index] wrote
+  /// in: a line break (a
   /// soft-broken quote's Return) leaves the link before it, and what an input
   /// method commits is put as [intercept] puts typing: spaces and brackets at
   /// an edge outside, brackets elsewhere out, a link left with no words undone.
   void _mendWritten(
     Transaction tx,
     int index,
+    String was,
     HomericWikiLinkMatch link,
     _PlaceOf place,
   ) {
@@ -316,12 +319,16 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
 
     // From here on only the words were written in.
-    bool whole(int from, int to) => [
-          for (var i = from + 1; i < to; i++) at(i) == at(i - 1)! + 1,
-        ].every((next) => next);
-    if (at(link.labelStart - 1) == null ||
-        at(link.labelEnd) == null ||
-        !whole(link.start, link.labelStart) ||
+    bool whole(int from, int to) {
+      final first = at(from);
+      if (first == null) return false;
+      for (var i = from + 1; i < to; i++) {
+        if (at(i) != first + i - from) return false;
+      }
+      return true;
+    }
+
+    if (!whole(link.start, link.labelStart) ||
         !whole(link.labelEnd, link.end)) {
       return;
     }
@@ -331,11 +338,8 @@ final class HomericLinkWords extends HomericWritingFeature {
       for (final k in kept)
         if (k.old >= link.labelStart && k.old < link.labelEnd) k,
     ];
-    if (own.length == end - start &&
-        own.length == link.labelEnd - link.labelStart) {
-      return;
-    }
     final words = now.substring(start, end);
+    if (words == was.substring(link.labelStart, link.labelEnd)) return;
     if (words.replaceAll(_brackets, '').trim().isEmpty) {
       delete(end, kept.last.now + 1);
       delete(kept.first.now, start);
@@ -353,16 +357,16 @@ final class HomericLinkWords extends HomericWritingFeature {
     final tail = now.substring(tailStart, end);
     final bracket = tail.indexOf(_brackets);
     final cut = bracket >= 0 ? bracket : tail.trimRight().length;
-    final closes = cut < tail.length && tailStart + cut > start;
+    final from = moved ? own.first.now : start;
+    final closes = cut < tail.length &&
+        now.substring(from, tailStart + cut).trim().isNotEmpty;
     if (closes) {
       delete(end, kept.last.now + 1);
       insert(tailStart + cut, ']' * (link.end - link.labelEnd));
     }
     // Elsewhere a bracket goes.
     final ours = {for (final k in own) k.now};
-    for (var i = (closes ? tailStart : end) - 1;
-        i >= (moved ? own.first.now : start);
-        i--) {
+    for (var i = (closes ? tailStart : end) - 1; i >= from; i--) {
       if (!ours.contains(i) && _brackets.hasMatch(now[i])) delete(i, i + 1);
     }
     if (moved) {
@@ -419,8 +423,9 @@ final class HomericLinkWords extends HomericWritingFeature {
   static _PlaceOf _places(Document before, Document after, Mapping mapping) {
     return (block, offset) {
       final from = before.positionAt(block, offset);
-      final to = mapping.map(from, assoc: 1);
-      if (mapping.map(from + 1, assoc: -1) != to + 1) return null;
+      // One written over is gone, however alike what replaced it.
+      final MapResult(pos: to, :deleted) = mapping.mapResult(from);
+      if (deleted || mapping.map(from + 1, assoc: -1) != to + 1) return null;
       final at = after.resolve(to);
       return at is InlinePosition
           ? (block: at.blockIndex, offset: at.offset)

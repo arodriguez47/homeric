@@ -250,6 +250,9 @@ void main() {
     for (final (before, after) in [
       ('[[a|fo^o]]\n[[b|f^oo]]', '[[a|fo]]^oo'),
       ('[[a|f^oo]]\n[[b|fo^o]]', '[[a|f]]^o'),
+      // Reads as the first block did before.
+      ('[[a|he^re]]\n[[b|he^re]]', '[[a|he]]^re'),
+      ('x\n[[a|he^re]]\n[[b|he^re]]\ny', 'x\n[[a|he]]^re\ny'),
       ('[[a|fo^o]]\n^oo', '[[a|fo]]^oo'),
       ('oo^\n[[b|o^o]]', 'oo^o'),
     ]) {

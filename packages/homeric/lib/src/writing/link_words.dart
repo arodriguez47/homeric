@@ -183,14 +183,18 @@ final class HomericLinkWords extends HomericWritingFeature {
   void normalize(Document before, Transaction transaction) {
     if (isActive?.call() == false) return;
     final after = transaction.doc;
-    // The blocks that read differently: [first, lastBefore] became
-    // [first, lastAfter].
+    // The blocks the edit touched: [first, lastBefore] became
+    // [first, lastAfter]. One it left alone is the very same object, where
+    // one that only reads the same may be made of two.
+    final tracked = identical(transaction.before, before);
+    bool untouched(Block a, Block b) =>
+        tracked ? identical(a, b) : a.text == b.text;
     final shorter = before.blockCount < after.blockCount
         ? before.blockCount
         : after.blockCount;
     var first = 0;
     while (first < shorter &&
-        before.blocks[first].text == after.blocks[first].text) {
+        untouched(before.blocks[first], after.blocks[first])) {
       first++;
     }
     if (first >= shorter) return;
@@ -198,7 +202,7 @@ final class HomericLinkWords extends HomericWritingFeature {
     var lastAfter = after.blockCount - 1;
     while (lastBefore > first &&
         lastAfter > first &&
-        before.blocks[lastBefore].text == after.blocks[lastAfter].text) {
+        untouched(before.blocks[lastBefore], after.blocks[lastAfter])) {
       lastBefore--;
       lastAfter--;
     }

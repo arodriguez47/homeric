@@ -46,6 +46,18 @@ void main() {
     return controller;
   }
 
+  /// An [editor] whose lines are one block.
+  HomericEditorController softBroken(String marked) {
+    final at = marked.indexOf('^');
+    final c = editor('^');
+    final text = marked.replaceFirst('^', '');
+    final tx = Transaction(c.document)
+      ..insertText(c.document.positionAt(0, 0), text);
+    expect(c.applyTransaction(tx), isTrue);
+    c.setSelection(HomericSelection.collapsed(c.document.positionAt(0, at)));
+    return c;
+  }
+
   /// The document as [editor] reads it.
   String shown(HomericEditorController c) {
     final head = c.document.resolve(c.selection!.head) as InlinePosition;
@@ -278,6 +290,30 @@ void main() {
         expect(shown(c), after);
       });
     }
+  });
+
+  test('Return inside a soft-broken quote', () {
+    for (final (before, after) in [
+      ('a [[id|foo^bar]] b', 'a [[id|foo]]\n> ^bar b'),
+      ('a [[id|foobar^]] b', 'a [[id|foobar]]\n> ^ b'),
+      ('a [[id|foobar]]^ b', 'a [[id|foobar]]\n> ^ b'),
+      ('a b^ [[id|foobar]]', 'a b\n> ^ [[id|foobar]]'),
+    ]) {
+      final c = softBroken('> $before\n> next');
+      final start = c.document;
+      c.insertParagraphBreak();
+      expect(shown(c), '> $after\n> next');
+      c.undo();
+      expect(c.document, start);
+    }
+    final c = softBroken('> a [[id|^foobar]] b\n> next');
+    c.insertParagraphBreak();
+    expect(c.document.blocks.single.text, '> a \n> [[id|foobar]] b\n> next');
+  });
+
+  test('syntaxes that show links otherwise are not equal', () {
+    expect(syntax, isNot(const HomericSyntax()));
+    expect(syntax, const HomericSyntax(linkWordsOnly: true));
   });
 
   test('blocks moved whole keep their links', () {

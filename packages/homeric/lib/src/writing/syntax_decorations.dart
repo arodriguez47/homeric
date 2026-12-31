@@ -517,6 +517,7 @@ final class HomericSyntax {
       other is HomericSyntax &&
       other.markdown == markdown &&
       other.wikiLinks == wikiLinks &&
+      other.linkWordsOnly == linkWordsOnly &&
       other.tags == tags &&
       other.checklists == checklists &&
       other.dividers == dividers &&
@@ -536,6 +537,7 @@ final class HomericSyntax {
   int get hashCode => Object.hash(
         markdown,
         wikiLinks,
+        linkWordsOnly,
         tags,
         checklists,
         dividers,

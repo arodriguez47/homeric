@@ -184,9 +184,13 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// before or after this one.
   void normalize(Document before, Transaction transaction) {
     if (isActive?.call() == false) return;
-    // A prepared command brings no mapping from [before]. It rewrites a
-    // block's words or moves whole blocks, neither of which cuts a link.
-    if (!identical(transaction.before, before)) return;
+    // A prepared command brings no mapping from [before]. It moves whole
+    // blocks or rewrites one block's words, and of those only a line break
+    // put in the block (a soft-broken quote's Return) cuts a link.
+    if (!identical(transaction.before, before)) {
+      _mendSoftBreak(before, transaction);
+      return;
+    }
     final after = transaction.doc;
     // The blocks the edit touched: [first, lastBefore] became
     // [first, lastAfter]. One it left alone is the very same object, where
@@ -243,6 +247,52 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
     for (final half in fronts.reversed) {
       _mendFront(transaction, half);
+    }
+  }
+
+  /// Mends the link a line break was put in, both halves being in one block.
+  void _mendSoftBreak(Document before, Transaction tx) {
+    if (before.blockCount != tx.doc.blockCount) return;
+    var index = 0;
+    while (index < before.blockCount &&
+        identical(before.blocks[index], tx.doc.blocks[index])) {
+      index++;
+    }
+    if (index == before.blockCount) return;
+    final block = before.blocks[index];
+    final text = block.text;
+    final now = tx.doc.blocks[index].text;
+    final shift = now.length - text.length;
+    if (block.id != tx.doc.blocks[index].id || shift <= 0) return;
+    var at = 0;
+    while (at < text.length && text[at] == now[at]) {
+      at++;
+    }
+    if (!now.substring(at, at + shift).contains('\n') ||
+        text.substring(at) != now.substring(at + shift)) {
+      return;
+    }
+    final link =
+        _links(block).where((m) => at > m.start && at < m.end).firstOrNull;
+    if (link == null) return;
+    void delete(int start, int end) => tx.deleteRange(
+          tx.doc.positionAt(index, start),
+          tx.doc.positionAt(index, end),
+        );
+    if (at > link.labelStart) {
+      final close = at > link.labelEnd ? at : link.labelEnd;
+      delete(close + shift, link.end + shift);
+      tx.insertText(
+        tx.doc.positionAt(index, at),
+        ']' * (at > link.labelEnd ? link.end - at : 2),
+      );
+    } else {
+      // Before the first word: the whole link goes to the new line.
+      tx.insertText(
+        tx.doc.positionAt(index, at + shift),
+        text.substring(link.start, at),
+      );
+      delete(link.start, at);
     }
   }
 

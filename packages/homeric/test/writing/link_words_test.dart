@@ -15,6 +15,7 @@ void main() {
     bool Function()? active,
     int? Function(String)? openAt,
     List<HomericWritingFeature> first = const [],
+    HomericMutationPolicy? policy,
   }) {
     final marks = <(int, int)>[];
     final blocks = <Block>[];
@@ -31,6 +32,7 @@ void main() {
     final controller = HomericEditorController(
       navigateVisibleText: true,
       document: document,
+      mutationPolicy: policy,
       selection:
           HomericSelection(anchor: at(marks.first), head: at(marks.last)),
     );
@@ -325,6 +327,11 @@ void main() {
       ('[[id|la^mp]] b', ' ', '[[id|la ^mp]] b'),
       ('[[id|^lamp^]] b', ' ', ' ^ b'),
       ('[[id|^lamp^]] b', '[', '[^ b'),
+      ('[[id|lamp^]] b', ']x', '[[id|lamp]]]x^ b'),
+      ('[[id|lamp]]^ b', 'x]]', '[[id|lamp]]x]]^ b'),
+      ('[[id|^lamp]] b', '[x', '[x[[id|^lamp]] b'),
+      ('[[id|^ lamp]] b', ' ', ' [[id|^ lamp]] b'),
+      ('[[id|^lamp^]] b', 'lamp ', '[[id|lamp]] ^ b'),
     ]) {
       // Committed by a last edit, the same value again, a blur, a tap, or
       // the editor going read-only.
@@ -389,6 +396,31 @@ void main() {
     expect(shown(c), '[[id|lamp]]\nnext!^');
     c.undo();
     expect(c.document.blocks.map((b) => b.text), ['[[id|lamp]]', 'next']);
+  });
+
+  test('a refused edit elsewhere leaves no composition half finished', () {
+    final c = editor(
+      '[[id|la^mp]]\nnext',
+      policy: (request) => !request.after.blocks[1].text.contains('!'),
+    );
+    c.applyBlockEditBatch(
+      blockId: 'b0',
+      edits: const [CanonicalTextEdit(7, 7, '[')],
+      selection: const BlockTextSelection.collapsed(8),
+      composing: const BlockTextRange(7, 8),
+    );
+    expect(
+      c.applyBlockEditBatch(
+        blockId: 'b1',
+        edits: const [CanonicalTextEdit(4, 4, '!')],
+        selection: const BlockTextSelection.collapsed(5),
+      ),
+      isFalse,
+    );
+    expect(shown(c), '[[id|la^mp]]\nnext');
+    expect(c.canUndo, isTrue);
+    expect(c.setSelection(HomericSelection.collapsed(c.selection!.head - 1)),
+        isTrue);
   });
 
   test('syntaxes that show links otherwise are not equal', () {

@@ -22,6 +22,7 @@ import '../model/block.dart';
 import '../model/document.dart';
 import '../model/position.dart';
 import '../transform/builders.dart';
+import '../transform/mapping.dart';
 import '../transform/transaction.dart';
 import 'mark_deletes.dart';
 import 'syntax_decorations.dart';
@@ -90,7 +91,13 @@ final class HomericLinkWords extends HomericWritingFeature {
   @override
   VoidCallback installOn(HomericEditorController controller) {
     final stopTyping = controller.addCommandInterceptor(intercept);
-    final stopBreaks = controller.addDocumentNormalizer(normalize);
+    final stopBreaks = controller.addDocumentNormalizer(
+      (before, transaction) => normalize(
+        before,
+        transaction,
+        mapping: controller.normalizedMapping,
+      ),
+    );
     return () {
       stopTyping();
       stopBreaks();
@@ -182,14 +189,15 @@ final class HomericLinkWords extends HomericWritingFeature {
   /// It runs after the edit, so whatever else a break does (the next list
   /// marker, a quote's `> `, an indent) is left to the features that do it,
   /// before or after this one.
-  void normalize(Document before, Transaction transaction) {
+  ///
+  /// [mapping] leads from [before] to the transaction's document; null is the
+  /// transaction's own.
+  void normalize(
+    Document before,
+    Transaction transaction, {
+    Mapping? mapping,
+  }) {
     if (isActive?.call() == false) return;
-    // A prepared command and a composition bring no mapping from [before].
-    // The one moves whole blocks or, like the other, writes in one block.
-    if (!identical(transaction.before, before)) {
-      _mendWritten(before, transaction);
-      return;
-    }
     final after = transaction.doc;
     // The blocks the edit touched: [first, lastBefore] became
     // [first, lastAfter]. One it left alone is the very same object, where
@@ -211,13 +219,19 @@ final class HomericLinkWords extends HomericWritingFeature {
       lastBefore--;
       lastAfter--;
     }
+    final place = _places(before, after, mapping ?? transaction.mapping);
     if (lastBefore == first && lastAfter == first) {
-      // [intercept] and the deletes saw to this one, but for a composition.
-      _mendWritten(before, transaction);
+      // [intercept] and the deletes saw to this one, but for a line break
+      // and a composition.
+      final block = before.blocks[first];
+      if (block.id != after.blocks[first].id) return;
+      // The last first: the offsets before it then hold.
+      for (final link in _links(block).toList().reversed) {
+        _mendWritten(transaction, first, link, place);
+      }
       return;
     }
 
-    final place = _places(before, transaction);
     final fronts = <_HalfLink>[];
     final backs = <_HalfLink>[];
     for (var i = first; i <= lastBefore; i++) {
@@ -252,39 +266,19 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
   }
 
-  /// Mends the link one block's edit wrote in: a line break (a soft-broken
-  /// quote's Return) leaves the link before it, and what an input method
-  /// commits is put as [intercept] puts typing: spaces and brackets at an
-  /// edge outside, brackets elsewhere out, a link left with no words undone.
-  void _mendWritten(Document before, Transaction tx) {
-    if (before.blockCount != tx.doc.blockCount) return;
-    var index = 0;
-    while (index < before.blockCount &&
-        identical(before.blocks[index], tx.doc.blocks[index])) {
-      index++;
-    }
-    if (index == before.blockCount) return;
-    final block = before.blocks[index];
-    final text = block.text;
+  /// Mends a [link] the edit of block [index] wrote in: a line break (a
+  /// soft-broken quote's Return) leaves the link before it, and what an input
+  /// method commits is put as [intercept] puts typing: spaces and brackets at
+  /// an edge outside, brackets elsewhere out, a link left with no words undone.
+  void _mendWritten(
+    Transaction tx,
+    int index,
+    HomericWikiLinkMatch link,
+    _PlaceOf place,
+  ) {
     final now = tx.doc.blocks[index].text;
-    if (block.id != tx.doc.blocks[index].id || text == now) return;
-    // [at, to) became [at, end).
-    var at = 0;
-    while (at < text.length && at < now.length && text[at] == now[at]) {
-      at++;
-    }
-    var to = text.length;
-    var end = now.length;
-    while (to > at && end > at && text[to - 1] == now[end - 1]) {
-      to--;
-      end--;
-    }
-    final shift = now.length - text.length;
-    final link = _links(block)
-        .where((m) => at > m.start && at < m.end && to <= m.end)
-        .firstOrNull;
-    if (link == null) return;
-    final written = now.substring(at, end);
+    // Where each of the link's characters is now; null if it is gone.
+    int? at(int offset) => place(index, offset)?.offset;
     void delete(int start, int end) => tx.deleteRange(
           tx.doc.positionAt(index, start),
           tx.doc.positionAt(index, end),
@@ -292,47 +286,88 @@ final class HomericLinkWords extends HomericWritingFeature {
     void insert(int offset, String text) =>
         tx.insertText(tx.doc.positionAt(index, offset), text);
 
-    if (written.contains('\n')) {
-      if (to != at) return;
-      if (at > link.labelStart) {
-        final close = at > link.labelEnd ? at : link.labelEnd;
-        delete(close + shift, link.end + shift);
-        insert(at, ']' * (at > link.labelEnd ? link.end - at : 2));
+    final kept = [
+      for (var i = link.start; i < link.end; i++)
+        if (at(i) case final now?) (old: i, now: now),
+    ];
+    if (kept.isEmpty ||
+        kept.first.old != link.start ||
+        kept.last.old != link.end - 1) {
+      return;
+    }
+    for (var i = kept.length - 1; i > 0; i--) {
+      final before = kept[i - 1].old + 1;
+      final after = kept[i].old;
+      final written = now.substring(kept[i - 1].now + 1, kept[i].now);
+      if (!written.contains('\n')) continue;
+      if (before > link.labelStart) {
+        final rest = after > link.labelEnd ? after : link.labelEnd;
+        final close =
+            link.end - (before > link.labelEnd ? before : link.labelEnd);
+        delete(at(rest) ?? kept[i].now, kept.last.now + 1);
+        insert(kept[i - 1].now + 1, ']' * close);
       } else {
         // Before the first word: the whole link goes to the new line.
-        insert(end, text.substring(link.start, at));
-        delete(link.start, at);
+        final opening = now.substring(kept.first.now, kept[i - 1].now + 1);
+        insert(kept[i].now, opening);
+        delete(kept.first.now, kept[i - 1].now + 1);
       }
       return;
     }
-    if (at < link.labelStart || to > link.labelEnd) return;
-    final wordsEnd = link.labelEnd + shift;
-    final words = now.substring(link.labelStart, wordsEnd);
+
+    // From here on only the words were written in.
+    bool whole(int from, int to) => [
+          for (var i = from + 1; i < to; i++) at(i) == at(i - 1)! + 1,
+        ].every((next) => next);
+    if (at(link.labelStart - 1) == null ||
+        at(link.labelEnd) == null ||
+        !whole(link.start, link.labelStart) ||
+        !whole(link.labelEnd, link.end)) {
+      return;
+    }
+    final start = at(link.labelStart - 1)! + 1;
+    final end = at(link.labelEnd)!;
+    final own = [
+      for (final k in kept)
+        if (k.old >= link.labelStart && k.old < link.labelEnd) k,
+    ];
+    if (own.length == end - start &&
+        own.length == link.labelEnd - link.labelStart) {
+      return;
+    }
+    final words = now.substring(start, end);
     if (words.replaceAll(_brackets, '').trim().isEmpty) {
-      delete(wordsEnd, link.end + shift);
-      delete(link.start, link.labelStart);
+      delete(end, kept.last.now + 1);
+      delete(kept.first.now, start);
       return;
     }
-    if (at == link.labelStart &&
-        to == at &&
-        written.replaceAll(_brackets, '').trim().isEmpty) {
-      // At the front edge: before the link.
-      insert(end, text.substring(link.start, at));
-      delete(link.start, at);
-      return;
-    }
+    // At the front edge a bracket or spaces go before the link, with what
+    // was written along.
+    final front = own.isNotEmpty && own.first.old == link.labelStart
+        ? now.substring(start, own.first.now)
+        : '';
+    final moved =
+        front.isNotEmpty && (front.contains(_brackets) || front.trim().isEmpty);
     // At the back edge the link ends before a bracket, or spaces last.
-    final bracket = written.indexOf(_brackets);
-    final cut = bracket >= 0 ? bracket : written.trimRight().length;
-    if (to == link.labelEnd &&
-        cut < written.length &&
-        at + cut > link.labelStart) {
-      delete(wordsEnd, link.end + shift);
-      insert(at + cut, ']]');
-    } else {
-      for (final m in _brackets.allMatches(written).toList().reversed) {
-        delete(at + m.start, at + m.end);
-      }
+    final tailStart = own.isEmpty ? start : own.last.now + 1;
+    final tail = now.substring(tailStart, end);
+    final bracket = tail.indexOf(_brackets);
+    final cut = bracket >= 0 ? bracket : tail.trimRight().length;
+    final closes = cut < tail.length && tailStart + cut > start;
+    if (closes) {
+      delete(end, kept.last.now + 1);
+      insert(tailStart + cut, ']' * (link.end - link.labelEnd));
+    }
+    // Elsewhere a bracket goes.
+    final ours = {for (final k in own) k.now};
+    for (var i = (closes ? tailStart : end) - 1;
+        i >= (moved ? own.first.now : start);
+        i--) {
+      if (!ours.contains(i) && _brackets.hasMatch(now[i])) delete(i, i + 1);
+    }
+    if (moved) {
+      insert(own.first.now, now.substring(kept.first.now, start));
+      delete(kept.first.now, start);
     }
   }
 
@@ -378,15 +413,14 @@ final class HomericLinkWords extends HomericWritingFeature {
     }
   }
 
-  /// Where each character of [before] is now, asked of [tx]'s mapping: the
+  /// Where each character of [before] is now, asked of [mapping]: the
   /// very one, not another that reads the same. Letters that repeat on both
   /// sides of a cut would else move into the wrong link.
-  static _PlaceOf _places(Document before, Transaction tx) {
-    final after = tx.doc;
+  static _PlaceOf _places(Document before, Document after, Mapping mapping) {
     return (block, offset) {
       final from = before.positionAt(block, offset);
-      final to = tx.mapping.map(from, assoc: 1);
-      if (tx.mapping.map(from + 1, assoc: -1) != to + 1) return null;
+      final to = mapping.map(from, assoc: 1);
+      if (mapping.map(from + 1, assoc: -1) != to + 1) return null;
       final at = after.resolve(to);
       return at is InlinePosition
           ? (block: at.blockIndex, offset: at.offset)

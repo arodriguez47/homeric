@@ -167,8 +167,9 @@ typedef HomericCommandInterceptor = HomericCommandInterception Function(
 /// the selection maps through them. Normalizers run for typed text,
 /// structural edits and external transactions, and once a composition is
 /// committed, over all it wrote ([before] is then the document it began
-/// from, not [Transaction.before]); never for undo, redo or while a
-/// composition is open. Keep them small and text-only:
+/// from, not [Transaction.before], and
+/// [HomericEditorController.normalizedMapping] leads from it); never for
+/// undo, redo or while a composition is open. Keep them small and text-only:
 /// renumbering a list, not restructuring the document. Use
 /// [Transaction.maybeStep] so a misfit skips rather than throws.
 typedef HomericDocumentNormalizer = void Function(
@@ -790,19 +791,36 @@ class HomericEditorController extends ChangeNotifier {
     };
   }
 
+  /// While a [HomericDocumentNormalizer] runs: how the whole edit, a
+  /// composition from its start, moved positions of its `before` document to
+  /// the transaction's document as the normalizer got it. Null otherwise.
+  Mapping? get normalizedMapping => _normalizedMapping;
+  Mapping? _normalizedMapping;
+
   /// Runs the normalizers over [transaction]; returns the mapping of the
   /// steps they appended, or null when they appended none.
-  Mapping? _normalize(Transaction transaction, {Document? before}) {
+  ///
+  /// [since] leads from [before] to where [transaction] starts.
+  Mapping? _normalize(
+    Transaction transaction, {
+    Document? before,
+    Mapping? since,
+  }) {
     if (_normalizers.isEmpty) return null;
     if (before == null && !transaction.docChanged) return null;
     final mark = transaction.steps.length;
     for (final normalizer in List<HomericDocumentNormalizer>.of(_normalizers)) {
+      _normalizedMapping = Mapping();
+      if (since != null) _normalizedMapping!.appendMapping(since);
+      _normalizedMapping!.appendMapping(transaction.mapping);
       try {
         normalizer(before ?? transaction.before, transaction);
       } on StepFailedError {
         // A misfit leaves the steps that did apply; each is valid alone.
       } on ArgumentError {
         // Same: a builder refused a position.
+      } finally {
+        _normalizedMapping = null;
       }
     }
     if (transaction.steps.length == mark) return null;
@@ -1501,9 +1519,12 @@ class HomericEditorController extends ChangeNotifier {
       if (interception != null) return interception;
     }
 
-    // An edit elsewhere commits the open composition, so it is tidied first.
-    if (_compositionStart != null && activeBlockId != blockId) {
-      _tidyComposition();
+    // An edit elsewhere commits the open composition. What that tidies stays
+    // committed even if this edit is then refused.
+    if (_compositionStart != null &&
+        activeBlockId != blockId &&
+        _tidyComposition() != null) {
+      _finishComposition(notify: true);
     }
     final tx = Transaction(_document);
     final revealTargets = <CanonicalEditTarget>[];
@@ -1545,6 +1566,7 @@ class HomericEditorController extends ChangeNotifier {
       final tidy = _normalize(
         tx,
         before: elsewhere ? null : _compositionStart?.document,
+        since: elsewhere ? null : _compositionMapping,
       );
       if (tidy != null) {
         result = tx.finish();
@@ -1707,7 +1729,11 @@ class HomericEditorController extends ChangeNotifier {
     if (command.composing == null &&
         _isValidSelection(finalDocument, finalSelection)) {
       final tidy = Transaction(finalDocument);
-      final tidyMapping = _normalize(tidy, before: _document);
+      final tidyMapping = _normalize(
+        tidy,
+        before: _document,
+        since: _mappingForStages(results, 0, results.length),
+      );
       if (tidyMapping != null) {
         results.add(_HomericPreparedStage.freeze(tidy));
         finalDocument = results.last.after;
@@ -1960,7 +1986,11 @@ class HomericEditorController extends ChangeNotifier {
     if (start == null || !_compositionDidEdit || _readOnly) return null;
     final before = _document;
     final tx = Transaction(before);
-    final tidy = _normalize(tx, before: start.document);
+    final tidy = _normalize(
+      tx,
+      before: start.document,
+      since: _compositionMapping,
+    );
     if (tidy == null) return null;
     final result = tx.finish();
     if (!_allowsMutation(
